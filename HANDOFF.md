@@ -213,7 +213,7 @@
 - A sessão da rev. 30 caiu às 01:03 (`Lost connection to host`), e o log do host não estava disponível.
 
 ## Estado atual (resumo)
-- **Repositório git:** branch `main` com commits desde 2026-12-20 (primeiro commit = estado da rev. 40). Sem remoto. Faça commit a cada tarefa concluída. As builds chegam aos jogadores pelo feed do launcher, não pelo git.
+- **Repositório git:** branch `main`, público em **https://github.com/diegoredi/iv-coop** (licença MIT, `CONTRIBUTING.md`) desde 2026-12-20. Autor dos commits: e-mail noreply do GitHub (configurado no `.git/config` local); não use e-mail pessoal. Antes de cada push, confira que nada de `.cache/`, chaves, senhas ou IPs reais entrou (ver `.cache/ivcoop-publisher/servers.local.md`). Faça commit a cada tarefa concluída. As builds chegam aos jogadores pelo feed do launcher, não pelo git.
 - **Build:** `cmake --preset win32-release` + `cmake --build --preset win32-release` gera `build/win32-release/Release/ivcoop.asi` (Win32/x86). Testes: `ctest --preset win32-release`, `python tools/fsd_check.py`, `python -m pytest tests`. Tudo passava em 2026-12-20 (validado: o código atual reproduz o SHA da rev. 30).
 - **Endereços reais (IP público, Proxmox, CT103, roteador):** só no arquivo local `.cache/ivcoop-publisher/servers.local.md` (fora do git). Os documentos usam os marcadores `<IP_PUBLICO>`, `<IP_PROXMOX>`, `<IP_CT103>` e `<GATEWAY_LAN>`.
 - **Feed de atualização (launcher):** container **CT103 `ivcoop-updates`** no Proxmox `<IP_PROXMOX>` (SSH com chave), arquivos em `/srv/ivcoop-updates/beta/`. URL pública: `https://<IP_PUBLICO>:18443/ivcoop/beta/latest.json` (CA interna do Caddy). Chave de assinatura: `.cache/ivcoop-publisher/signing/release-private.pem`. Revisões assinadas ficam em `dist/proxmox/beta-revision-N/`. Passo a passo em `docs/AUTOUPDATE.md` e na seção "Publicar uma revisão" abaixo.
@@ -342,7 +342,7 @@
    - ~~efeito visual de tiro sem bala real~~ (rev. 40, traçante com dano 0);
    - ~~cover do parceiro~~ (rev. 34, teste pendente).
 3. ~~Relay P2P/autenticação~~ despriorizado (ver o passo da rev. 34): só faz sentido se o relay sair da LAN do host.
-4. ~~Primeiro commit no git~~ (feito em 2026-12-20). Configurar um remoto (GitHub privado, por exemplo) se o usuário quiser cópia fora do PC.
+4. ~~Primeiro commit no git~~ e ~~publicação open source~~ (2026-12-20, GitHub público, MIT). Commit e push a cada tarefa concluída.
 5. **Fase 3, próximos passos** (depois de validar as revs. 35–36 no jogo):
    - checkpoint/marcador de missão: esperar todos no marcador antes de o host começar (`MissionSyncService::AllPlayersInMarker` já existe; falta detectar o marcador);
    - inimigos e alvos da missão no espelho do mundo (entidades de script do host);
@@ -373,6 +373,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-20 — Claude — Projeto publicado como open source em github.com/diegoredi/iv-coop (público): licença MIT, `CONTRIBUTING.md`, seções de contribuição/licença/aviso no README; autor dos commits trocado pelo e-mail noreply do GitHub — pytest 35/FSD ok (só documentos) — `LICENSE`, `CONTRIBUTING.md`, `README.md`.
 - 2026-12-20 — Claude — IPs, usuário root, caminho pessoal e modelo do roteador trocados por marcadores nos documentos versionados; valores reais em `.cache/ivcoop-publisher/servers.local.md`; commit inicial refeito sem eles — pytest 35/FSD ok (só documentos mudaram) — `HANDOFF.md`, `docs/RELAY.md`.
 - 2026-12-20 — Claude — Primeiro commit no git (estado da rev. 40, 124 arquivos; sem segredos nem binários, conferido) — sem push — repositório inteiro.
 - 2026-12-20 — Claude — `rage_game_bridge.cpp` reconstruído a partir dos transcripts (maioria verbatim; algumas funções reescritas, listadas no "Último passo") + Fase 2: polícia em carros (perseguição, drive-by, descer e atacar; drive-by do policial espelhado no convidado) e traçante do tiro do parceiro. Publicada **rev. 40** (`0.1.39-phase3-beta`). Build/CTest/35 pytest/FSD, assinatura/SHA pela URL pública ok; **não testado no jogo (precisa de teste geral)** — `src/game/rage_game_bridge.*`, `src/game/signatures/native_ids.hpp`, `dist/proxmox/beta-revision-40/`, `dist/proxmox/feed/`.

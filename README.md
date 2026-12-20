@@ -69,3 +69,11 @@ python tools\package_release.py --version 0.1.0-dev
 - [`docs/FEATURE_PARITY_MATRIX.md`](./docs/FEATURE_PARITY_MATRIX.md) — Paridade completa `sa-coop` → `iv-coop`.
 - [`agents/`](./agents/) — 8 agentes especialistas + [`antigravity_definitions.json`](./agents/antigravity_definitions.json).
 - [`.agents/skills/gtaiv-coop-dev/SKILL.md`](./.agents/skills/gtaiv-coop-dev/SKILL.md) — Skill de workflow do Antigravity.
+
+## Contribuindo
+O projeto é aberto a contribuições: veja [`CONTRIBUTING.md`](CONTRIBUTING.md). Testes no jogo com o `ivcoop.log` dos dois PCs ajudam muito.
+
+## Licença
+Distribuído sob a [licença MIT](LICENSE).
+
+*IV-COOP é um projeto de fãs, sem afiliação com a Rockstar Games ou a Take-Two Interactive. Grand Theft Auto IV é marca de seus respectivos donos; é preciso ter uma cópia legítima do jogo. O repositório não contém arquivos do jogo nem binários de terceiros.*
