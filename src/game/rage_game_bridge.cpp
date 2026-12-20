@@ -123,7 +123,55 @@ bool ReadCarWorldVelocity(int32_t handle, Vec3& velocity) {
 
 // GTA IV-style blending through the physics engine (no per-frame teleports, which reset the
 // suspension and leave replicas sitting low). Returns false when engine physics is unavailable.
-bool BlendReplicaCar(int32_t handle, const Vec3& pos, const common::Quat& rot, const Vec3& speed, bool airborne) {
+// Boats and helicopters by model (cached per model hash; a handle can be reused by another vehicle).
+VehicleClass ClassOfVehicle(int32_t handle) {
+    uint32_t model = 0;
+    if (!Invoke<void>(native::GET_CAR_MODEL, handle, &model) || !model) return VehicleClass::Ground;
+    static std::unordered_map<uint32_t, VehicleClass> classes;
+    if (const auto found = classes.find(model); found != classes.end()) return found->second;
+    VehicleClass kind = VehicleClass::Ground;
+    if (Invoke<bool>(native::IS_THIS_MODEL_A_HELI, model).value_or(false)) {
+        kind = VehicleClass::Heli;
+    } else if (Invoke<bool>(native::IS_THIS_MODEL_A_BOAT, model).value_or(false)) {
+        kind = VehicleClass::Boat;
+    }
+    if (classes.size() > 512) classes.clear();
+    classes.emplace(model, kind);
+    return kind;
+}
+
+// "In the air" as sent to the others: a hovering helicopter may not count as in the air for the game
+// (IS_CAR_IN_AIR_PROPER), so for helicopters any wheel off the ground counts.
+bool IsVehicleAirborne(int32_t car) {
+    if (Invoke<bool>(native::IS_CAR_IN_AIR_PROPER, car).value_or(false)) return true;
+    return ClassOfVehicle(car) == VehicleClass::Heli &&
+           !Invoke<bool>(native::IS_VEHICLE_ON_ALL_WHEELS, car).value_or(true);
+}
+
+// Helicopter rotors and boat anchor for a replica (the replica has no real pilot input).
+void UpdateReplicaVehicleExtras(int32_t handle, VehicleClass kind, const Vec3& speed, bool airborne) {
+    static std::unordered_map<int32_t, bool> state; // heli: engine forced; boat: anchored
+    if (state.size() > 256) state.clear();
+    if (kind == VehicleClass::Heli) {
+        auto& forced = state[handle];
+        if (airborne) {
+            // Keep the rotors at full speed while it flies here, so it does not look (or sound) dead.
+            if (!forced) Invoke<void>(native::SET_HELI_FORCE_ENGINE_ON, handle, true);
+            Invoke<void>(native::SET_HELI_BLADES_FULL_SPEED, handle);
+            forced = true;
+        } else if (forced) {
+            Invoke<void>(native::SET_HELI_FORCE_ENGINE_ON, handle, false);
+            forced = false;
+        }
+    } else if (kind == VehicleClass::Boat) {
+        auto& anchored = state[handle];
+        const bool anchor = AnchorReplicaBoat(std::hypot(speed.x, speed.y), anchored);
+        if (anchor != anchored && Invoke<void>(native::ANCHOR_BOAT, handle, anchor)) anchored = anchor;
+    }
+}
+
+bool BlendReplicaCar(int32_t handle, const Vec3& pos, const common::Quat& rot, const Vec3& speed, bool airborne,
+                     bool place_on_ground) {
     if (!rage::HasEnginePhysics()) return false;
     Vec3 current, actual;
     common::Quat current_rot{};
@@ -167,10 +215,10 @@ bool BlendReplicaCar(int32_t handle, const Vec3& pos, const common::Quat& rot, c
     }
     if (blend.teleport) {
         // Large gap: place it (wheels on the ground unless it is in the air) and keep going.
-        if (airborne) {
-            Invoke<void>(native::SET_CAR_COORDINATES_NO_OFFSET, handle, pos.x, pos.y, pos.z);
-        } else {
+        if (place_on_ground) {
             Invoke<void>(native::SET_CAR_COORDINATES, handle, pos.x, pos.y, pos.z);
+        } else {
+            Invoke<void>(native::SET_CAR_COORDINATES_NO_OFFSET, handle, pos.x, pos.y, pos.z);
         }
         Invoke<void>(native::SET_VEHICLE_QUATERNION, handle, rot.x, rot.y, rot.z, rot.w);
         last = now;
@@ -182,10 +230,14 @@ bool BlendReplicaCar(int32_t handle, const Vec3& pos, const common::Quat& rot, c
     return rage::SetVehicleMoveSpeed(handle, blend.velocity.x, blend.velocity.y, blend.velocity.z);
 }
 
-// Let the replica's wheels and suspension simulate contact with the road.
+// Let the replica's wheels and suspension (or the water) simulate contact with the road. Boats keep
+// buoyancy in charge of height and tilt; a flying helicopter follows the pilot in full.
 void DriveReplicaCar(int32_t handle, const Vec3& pos, const common::Quat& rot, const Vec3& speed,
-                     bool airborne, float frame_seconds) {
-    if (BlendReplicaCar(handle, pos, rot, speed, airborne)) return;
+                     bool sender_airborne, float frame_seconds) {
+    const auto kind = ClassOfVehicle(handle);
+    UpdateReplicaVehicleExtras(handle, kind, speed, sender_airborne);
+    const bool airborne = FollowsDriverHeight(kind, sender_airborne);
+    if (BlendReplicaCar(handle, pos, rot, speed, airborne, PlaceOnGround(kind, airborne))) return;
     Vec3 current;
     const bool have_pos = Invoke<void>(native::GET_CAR_COORDINATES, handle, &current.x, &current.y, &current.z);
     if (!have_pos) return;
@@ -860,7 +912,7 @@ std::optional<int8_t> RageGameBridge::ReadLocalVehicle(common::PlayerId player_i
         !Invoke<void>(native::GET_VEHICLE_QUATERNION, car, &out.rotation.x, &out.rotation.y, &out.rotation.z, &out.rotation.w) ||
         !ReadCarWorldVelocity(car, out.velocity))) return std::nullopt;
     if (seat == 0) {
-        out.airborne = Invoke<bool>(native::IS_CAR_IN_AIR_PROPER, car).value_or(false);
+        out.airborne = IsVehicleAirborne(car);
         uint32_t body = 1000;
         if (Invoke<void>(native::GET_CAR_HEALTH, car, &body)) out.body_health = static_cast<float>(body);
         out.engine_health = Invoke<float>(native::GET_ENGINE_HEALTH, car).value_or(1000.0f);
@@ -1477,7 +1529,7 @@ std::vector<WorldEntityState> RageGameBridge::CollectWorldEntities(const std::ve
         Invoke<void>(native::GET_CAR_MODEL, car, &s.model);
         Invoke<void>(native::GET_VEHICLE_QUATERNION, car, &s.rotation.x, &s.rotation.y, &s.rotation.z, &s.rotation.w);
         ReadCarWorldVelocity(car, s.velocity);
-        if (Invoke<bool>(native::IS_CAR_IN_AIR_PROPER, car).value_or(false)) s.flags |= WorldEntityFlag::Airborne;
+        if (IsVehicleAirborne(car)) s.flags |= WorldEntityFlag::Airborne;
         if (Invoke<bool>(native::IS_CAR_SIREN_ON, car).value_or(false)) s.flags |= WorldEntityFlag::Siren;
         if (s.model) out.push_back(s);
         ++it;
@@ -1489,7 +1541,9 @@ bool RageGameBridge::IsWorldSimulationPaused() const {
 }
 
 bool RageGameBridge::IsLocalVehicleJumpCinematic() const {
-    return local_car_ && cinematic_car_ == 0 && Invoke<bool>(native::IS_CAR_IN_AIR_PROPER, local_car_).value_or(false) &&
+    // Jumps only: a helicopter is always "in the air" and must not drag passengers into the jump camera.
+    return local_car_ && cinematic_car_ == 0 && ClassOfVehicle(local_car_) == VehicleClass::Ground &&
+           Invoke<bool>(native::IS_CAR_IN_AIR_PROPER, local_car_).value_or(false) &&
            IsCinematicCameraActive();
 }
 

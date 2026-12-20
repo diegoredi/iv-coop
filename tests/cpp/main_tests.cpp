@@ -1988,6 +1988,28 @@ void TestVehicleBlend() {
     CHECK(Near(spin.angular.x, 0.0f) && Near(spin.angular.z, 0.0f, 0.01f));
     spin = BlendVehicleRotation(facing_north, pitch10, 0.0f, true); // airborne: full error
     CHECK(Near(spin.angular.x, rad10 / 0.2f, 0.01f) && Near(spin.angular.y, 0.0f) && Near(spin.angular.z, 0.0f));
+
+    // Boats and helicopters.
+    using ivcoop::game::AnchorReplicaBoat;
+    using ivcoop::game::FollowsDriverHeight;
+    using ivcoop::game::PlaceOnGround;
+    using ivcoop::game::VehicleClass;
+    CHECK(FollowsDriverHeight(VehicleClass::Heli, true));    // flying: height and tilt from the pilot
+    CHECK(!FollowsDriverHeight(VehicleClass::Heli, false));  // landed: on its skids like a car
+    CHECK(!FollowsDriverHeight(VehicleClass::Boat, true));   // a boat always floats here
+    CHECK(FollowsDriverHeight(VehicleClass::Ground, true) && !FollowsDriverHeight(VehicleClass::Ground, false));
+    CHECK(PlaceOnGround(VehicleClass::Ground, false) && !PlaceOnGround(VehicleClass::Ground, true));
+    CHECK(!PlaceOnGround(VehicleClass::Boat, false) && !PlaceOnGround(VehicleClass::Heli, false));
+    CHECK(AnchorReplicaBoat(0.2f, false) && !AnchorReplicaBoat(0.7f, false)); // anchors once stopped
+    CHECK(AnchorReplicaBoat(0.7f, true) && !AnchorReplicaBoat(1.5f, true));   // releases only when it moves
+    // A landed boat-style blend: height error is ignored, so buoyancy keeps it on the water.
+    b = BlendVehicleMotion({0, 0, 0}, {0, 0, -0.4f}, facing_north, {0, 0, 1.0f}, {}, facing_north,
+                           FollowsDriverHeight(VehicleClass::Boat, true));
+    CHECK(Near(b.velocity.z, -0.4f));
+    // A flying helicopter climbs towards the pilot's height.
+    b = BlendVehicleMotion({0, 0, 0}, {}, facing_north, {0, 0, 1.5f}, {0, 0, 2.0f}, facing_north,
+                           FollowsDriverHeight(VehicleClass::Heli, true));
+    CHECK(Near(b.velocity.z, 2.0f + 1.5f / 0.3f, 0.01f));
 }
 
 void TestPoliceAndExplosions() {

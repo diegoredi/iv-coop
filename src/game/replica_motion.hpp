@@ -4,8 +4,30 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace ivcoop::game {
+
+// Vehicle families that need their own replica physics (from the model on the receiving side).
+enum class VehicleClass : uint8_t { Ground, Boat, Heli };
+
+// Whether the replica's height and tilt follow the driver (true) or stay with the local simulation:
+// wheels and suspension on the ground, buoyancy on the water. A flying helicopter follows the pilot in
+// full; a boat always floats (even when the hull leaves the water on a wave).
+constexpr bool FollowsDriverHeight(VehicleClass kind, bool airborne) {
+    return kind != VehicleClass::Boat && airborne;
+}
+
+// Teleport placement: only ground vehicles are dropped onto the ground (a boat would land on the
+// sea floor, a helicopter on whatever is below it).
+constexpr bool PlaceOnGround(VehicleClass kind, bool airborne) {
+    return kind == VehicleClass::Ground && !airborne;
+}
+
+// A driverless replica boat left stopped is anchored, so the current does not carry it away.
+constexpr bool AnchorReplicaBoat(float speed, bool anchored) {
+    return anchored ? speed < 1.0f : speed < 0.5f;
+}
 
 struct ReplicaCorrection {
     common::Vec3 position;

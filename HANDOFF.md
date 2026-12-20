@@ -16,6 +16,22 @@
 ---
 
 ## Último passo
+**2026-12-20 — Claude (Claude Code) — rev. 41: barcos e helicópteros + README em inglês**
+- **Pedidos do usuário:** "Barcos e helicópteros" e "coloque em inglês o README que está no GitHub".
+- **Sem mudar o protocolo** (compatível com as revs. 38–40): quem recebe classifica o veículo pelo modelo (`IS_THIS_MODEL_A_HELI`/`IS_THIS_MODEL_A_BOAT`, cache por modelo em `ClassOfVehicle`).
+- **Helicóptero:**
+  - quem pilota envia "no ar" também quando alguma roda/esqui sai do chão (`IS_VEHICLE_ON_ALL_WHEELS`), porque pairar talvez não conte para `IS_CAR_IN_AIR_PROPER`;
+  - réplica no ar: altura e inclinação seguem o piloto por inteiro (modo "no ar" do blend), e a hélice fica girando (`SET_HELI_FORCE_ENGINE_ON` + `SET_HELI_BLADES_FULL_SPEED`); pousado, volta a ser tratado como carro e o motor é liberado;
+  - a câmera cinematográfica de salto compartilhada não é mais disparada por helicóptero (só veículos de chão).
+- **Barco:** a água cuida da altura e da inclinação (nunca segue a altura do motorista); só posição horizontal, velocidade e rumo são corrigidos. Reposicionamento grande sem "colocar no chão" (não afunda até o fundo). Réplica parada sem motorista é ancorada (`ANCHOR_BOAT`, histerese 0,5/1,0 m/s).
+- **Também vale para o tráfego espelhado** (helicóptero da polícia, barcos do host), porque usa o mesmo `DriveReplicaCar`.
+- **Regras puras testáveis** em `replica_motion.hpp` (`VehicleClass`, `FollowsDriverHeight`, `PlaceOnGround`, `AnchorReplicaBoat`) com testes em `TestVehicleBlend`.
+- **208 nativas** (+ `ANCHOR_BOAT`, `IS_THIS_MODEL_A_BOAT`, `IS_THIS_MODEL_A_HELI`, `IS_VEHICLE_ON_ALL_WHEELS`, `SET_HELI_BLADES_FULL_SPEED`, `SET_HELI_FORCE_ENGINE_ON`, conferidas no catálogo SC-CL).
+- **README:** `README.md` agora em inglês (para o GitHub); o original em português ficou em `README.pt-BR.md`, com links entre os dois.
+- **Verificado:** build sem avisos, CTest 100%, 35 pytest, FSD 0. **Publicada rev. 41** (`0.1.40-phase3-beta`, SHA `67bb06a6…967c2b`), assinatura/SHA pela URL pública e espelho ok. Commit e push no GitHub.
+- **Não verificado no jogo:** se `SET_HELI_FORCE_ENGINE_ON` com réplica sem piloto ativo faz o helicóptero subir sozinho (o blend corrige pela velocidade, mas pode tremer); se o barco réplica fica estável com a correção horizontal; se `ANCHOR_BOAT` segura a réplica parada.
+
+### Passo anterior — reconstrução + rev. 40 (Claude, 2026-12-20)
 **2026-12-20 — Claude (Claude Code) — `rage_game_bridge.cpp` reescrito (incidente resolvido) + rev. 40: polícia em carros e efeito de tiro**
 - **Pedido do usuário:** "Reescreva o arquivo" (depois do incidente abaixo), terminando a rev. 40 ("Polícia em carros e efeitos de tiro").
 - **Incidente:** às 13:36 um script Python com `open(p,'w').write(open(p).read())` zerou `src/game/rage_game_bridge.cpp` (o `w` zera antes do `read`). Não havia cópia (repositório sem commits).
@@ -217,7 +233,7 @@
 - **Build:** `cmake --preset win32-release` + `cmake --build --preset win32-release` gera `build/win32-release/Release/ivcoop.asi` (Win32/x86). Testes: `ctest --preset win32-release`, `python tools/fsd_check.py`, `python -m pytest tests`. Tudo passava em 2026-12-20 (validado: o código atual reproduz o SHA da rev. 30).
 - **Endereços reais (IP público, Proxmox, CT103, roteador):** só no arquivo local `.cache/ivcoop-publisher/servers.local.md` (fora do git). Os documentos usam os marcadores `<IP_PUBLICO>`, `<IP_PROXMOX>`, `<IP_CT103>` e `<GATEWAY_LAN>`.
 - **Feed de atualização (launcher):** container **CT103 `ivcoop-updates`** no Proxmox `<IP_PROXMOX>` (SSH com chave), arquivos em `/srv/ivcoop-updates/beta/`. URL pública: `https://<IP_PUBLICO>:18443/ivcoop/beta/latest.json` (CA interna do Caddy). Chave de assinatura: `.cache/ivcoop-publisher/signing/release-private.pem`. Revisões assinadas ficam em `dist/proxmox/beta-revision-N/`. Passo a passo em `docs/AUTOUPDATE.md` e na seção "Publicar uma revisão" abaixo.
-- **Revisão publicada e verificada atualmente:** **40** (`0.1.39-phase3-beta`, SHA-256 `07f34dd7e5116135decd10e939f6e99b9d4a9f8de18a4447912a7a94845cc8ae`), **protocolo 5** (compatível com as revs. 38–39). Build local em `build/win32-release/Release/ivcoop.asi`, artefato assinado em `dist/proxmox/beta-revision-40/` e espelho em `dist/proxmox/feed/`.
+- **Revisão publicada e verificada atualmente:** **41** (`0.1.40-phase3-beta`, SHA-256 `67bb06a6facacdb10efe3067e7dd496933b2a34f06c67186fc8d8b717f967c2b`), **protocolo 5** (compatível com as revs. 38–40). Build local em `build/win32-release/Release/ivcoop.asi`, artefato assinado em `dist/proxmox/beta-revision-41/` e espelho em `dist/proxmox/feed/`.
 - **`src/game/rage_game_bridge.cpp` foi reconstruído na rev. 40** depois de ser zerado (ver "Último passo"): parte das funções foi reescrita e precisa de teste geral no jogo.
 - **Mudanças da rev. 34:** desfazer completo de cheats (armas, carro gerado, clima); cover do parceiro.
 - **Mudanças da rev. 33:** experimento local (tecla = no F9) com parceiros como player peds via `CREATE_PLAYER`.
@@ -242,6 +258,7 @@
 - **Fase 2 (rev. 37):** policiais a pé do host atacam o parceiro mais próximo; explosões sincronizadas (detectadas, enviadas e reproduzidas).
 - **Fase 2 (rev. 38):** drive-by visual na réplica (sem balas reais); portas abertas, portas danificadas e janelas quebradas do carro do parceiro.
 - **Fase 2 (rev. 39):** faróis noturnos e luz de táxi no carro do parceiro; animação de recarga na réplica.
+- **Fase 2 (rev. 41):** barcos (flutuam pela água, âncora parados) e helicópteros (seguem o piloto no ar, hélice girando) com física própria nas réplicas.
 - **Fase 2 (rev. 40):** policiais em carros perseguem, fazem drive-by e descem para atacar o parceiro; traçante visual do tiro do parceiro.
 - **Fase 3 (rev. 36):** recompensa da missão do host repassada aos convidados, chamada automática no início da missão, parceiros escondidos e convidado protegido durante a cutscene do host.
 - **Só esqueleto (quase sem código):** `activities`, `skins`, `animations`, `comms`, `overlay_manager`.
@@ -256,6 +273,11 @@
 - [ ] Assento recusado pelo host: o convidado sai/cancela a entrada (`LeaveLocalVehicleSeat`, reescrita).
 - [ ] Polícia em carros: com procurado, viatura persegue o parceiro, passageiro atira de dentro (nos dois PCs), e os policiais descem quando o carro do parceiro para perto.
 - [ ] Traçante do tiro do parceiro aparece sem causar dano extra.
+
+**Rev. 41: barcos e helicópteros**
+- [ ] Helicóptero do parceiro: decola, paira, inclina e pousa igual nas duas telas, com a hélice girando; o passageiro voa junto sem tremer.
+- [ ] Barco do parceiro: flutua na altura da água, segue o rumo e não afunda nem pula; parado sem motorista, fica no lugar (âncora).
+- [ ] Helicóptero da polícia e barcos do tráfego do host aparecem certos no convidado.
 
 **Conexão e base**
 - [ ] Queda da sessão da rev. 30 (01:03): repetir uma sessão longa (> 10 min) e, se cair, pegar o log do host.
@@ -336,7 +358,7 @@
    - ~~explosões~~ (rev. 37; falta o voo do projétil e a animação de arremesso);
    - ~~drive-by~~ (rev. 38, só visual); ~~portas e para-brisa~~ (rev. 38, carros de parceiros; falta tráfego espelhado e carros parados);
    - ~~faróis~~ (rev. 39, pelo horário; falta ligar/desligar manual, exige RE); ~~recarga~~ (rev. 39);
-   - barcos e helicópteros (tratamento próprio);
+   - ~~barcos e helicópteros~~ (rev. 41, teste pendente);
    - pausa global (`global_pause`) e "missão só falha se todos caírem" (`mission_fail_only_when_all_dead`): regras existem, sem comportamento;
    - faróis do carro (não há getter de estado);
    - ~~efeito visual de tiro sem bala real~~ (rev. 40, traçante com dano 0);
@@ -373,6 +395,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-20 — Claude — Fase 2: barcos (água cuida da altura/inclinação, âncora parado) e helicópteros (seguem o piloto no ar, hélice forçada) nas réplicas e no tráfego espelhado, sem mudar o protocolo; README em inglês (`README.pt-BR.md` com o original). Publicada **rev. 41** (`0.1.40-phase3-beta`). Build/CTest/35 pytest/FSD, assinatura/SHA pela URL pública ok; commit e push; **não testado no jogo** — `src/game/replica_motion.hpp`, `src/game/rage_game_bridge.cpp`, `src/game/signatures/native_ids.hpp`, `tests/cpp/main_tests.cpp`, `README.md`, `README.pt-BR.md`, `dist/proxmox/beta-revision-41/`.
 - 2026-12-20 — Claude — Projeto publicado como open source em github.com/diegoredi/iv-coop (público): licença MIT, `CONTRIBUTING.md`, seções de contribuição/licença/aviso no README; autor dos commits trocado pelo e-mail noreply do GitHub — pytest 35/FSD ok (só documentos) — `LICENSE`, `CONTRIBUTING.md`, `README.md`.
 - 2026-12-20 — Claude — IPs, usuário root, caminho pessoal e modelo do roteador trocados por marcadores nos documentos versionados; valores reais em `.cache/ivcoop-publisher/servers.local.md`; commit inicial refeito sem eles — pytest 35/FSD ok (só documentos mudaram) — `HANDOFF.md`, `docs/RELAY.md`.
 - 2026-12-20 — Claude — Primeiro commit no git (estado da rev. 40, 124 arquivos; sem segredos nem binários, conferido) — sem push — repositório inteiro.
