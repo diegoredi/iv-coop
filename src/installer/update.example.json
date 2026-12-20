@@ -1,0 +1,4 @@
+{
+  "feed_url": "https://updates.example.com/ivcoop/beta/latest.json",
+  "public_key": "release-public.pem"
+}

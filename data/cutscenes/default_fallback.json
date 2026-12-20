@@ -1,0 +1,11 @@
+{
+  "episode": "iv",
+  "cutscene_id": "__default_fallback__",
+  "allow_vote_skip": true,
+  "fallback_mode": "behind_protagonist",
+  "partner_slots": [
+    { "slot_index": 1, "offset": [-1.2, -1.5, 0.0], "heading_offset_deg": 10.0, "look_at_speaker": true },
+    { "slot_index": 2, "offset": [1.2, -1.5, 0.0], "heading_offset_deg": -10.0, "look_at_speaker": true },
+    { "slot_index": 3, "offset": [0.0, -2.4, 0.0], "heading_offset_deg": 0.0, "look_at_speaker": true }
+  ]
+}

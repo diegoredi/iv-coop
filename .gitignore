@@ -1,0 +1,39 @@
+# Build outputs
+build/
+out/
+dist/
+*.obj
+*.o
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.asi
+*.dll
+*.exe
+*.dmp
+*.log
+
+# Third-party downloaded cache (never commit third-party binaries)
+.cache/
+installer_cache/
+third_party/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# IDE / OS
+.vs/
+.vscode/
+*.user
+Thumbs.db
+Desktop.ini
+
+# Backups & local configs
+ivcoop_backup/
+ivcoop.ini
+coop/
+src/installer/update.local.json
+*.pem

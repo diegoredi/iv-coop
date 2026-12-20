@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "mod_version": "0.1.0-dev",
+  "supported_game_versions": ["1.2.0.59"],
+  "notes": "Third-party dependencies are downloaded from pinned official releases and verified with SHA-256.",
+  "dependencies": [
+    {
+      "id": "fusionfix",
+      "name": "GTA IV EFLC FusionFix",
+      "required": true,
+      "source_type": "github_release",
+      "repo": "ThirteenAG/GTAIV.EFLC.FusionFix",
+      "release_tag": "v5.1.2",
+      "asset_name": "GTAIV.EFLC.FusionFix.zip",
+      "download_url": "https://github.com/ThirteenAG/GTAIV.EFLC.FusionFix/releases/download/v5.1.2/GTAIV.EFLC.FusionFix.zip",
+      "sha256": "138f4067a2d2f09df2df80c4378407ad7c742be0e3b99f090633d50820bb2450",
+      "provides_asi_loader": "dinput8.dll",
+      "install_mode": "extract_root",
+      "license_note": "Downloaded directly from official GitHub release; not redistributed in this repository."
+    },
+    {
+      "id": "ultimate_asi_loader",
+      "name": "Ultimate ASI Loader (x86)",
+      "required": true,
+      "skip_if_file_exists": ["dinput8.dll", "version.dll", "winmm.dll"],
+      "source_type": "github_release",
+      "repo": "ThirteenAG/Ultimate-ASI-Loader",
+      "release_tag": "v10.1.3",
+      "asset_name": "Ultimate-ASI-Loader-NoPDB.zip",
+      "download_url": "https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases/download/v10.1.3/Ultimate-ASI-Loader-NoPDB.zip",
+      "sha256": "388e95f7e9790e39945c25c103fb63e7f970b62df1b84c69ece1e374c0fe42f7",
+      "install_mode": "extract_single",
+      "target_file": "dinput8.dll",
+      "license_note": "Only installed if FusionFix did not already provide dinput8.dll."
+    },
+    {
+      "id": "vcredist_x86",
+      "name": "Microsoft Visual C++ Redistributable (x86)",
+      "required": true,
+      "source_type": "direct_url",
+      "release_tag": "14.44.35211.0",
+      "asset_name": "VC_redist.x86.exe",
+      "download_url": "https://download.visualstudio.microsoft.com/download/pr/7ebf5fdb-36dc-4145-b0a0-90d3d5990a61/0C09F2611660441084CE0DF425C51C11E147E6447963C3690F97E0B25C55ED64/VC_redist.x86.exe",
+      "sha256": "0c09f2611660441084ce0df425c51c11e147e6447963c3690f97e0b25c55ed64",
+      "registry_check": {
+        "hive": "HKLM",
+        "key": "SOFTWARE\\WOW6432Node\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\x86",
+        "value": "Installed",
+        "expected": 1
+      },
+      "silent_args": ["/install", "/quiet", "/norestart"]
+    },
+    {
+      "id": "ivcoop",
+      "name": "IV-COOP Client Mod",
+      "required": true,
+      "source_type": "local_or_release",
+      "download_url": "",
+      "sha256": "PIN_ON_RELEASE",
+      "install_mode": "extract_root",
+      "creates_dirs": ["plugins", "coop/skins", "coop/voices", "data/ivcoop"]
+    }
+  ],
+  "conflict_rules": [
+    {
+      "id": "legacy_lct",
+      "patterns": ["plugins/coopnet.asi", "coopnet.asi", "plugins/coopnet_env.txt"],
+      "severity": "error",
+      "reason_key": "installer.conflict.legacy_lct"
+    },
+    {
+      "id": "duplicate_asi_loader",
+      "mutually_exclusive": ["dinput8.dll", "dsound.dll", "xlive.dll"],
+      "severity": "error",
+      "reason_key": "installer.conflict.duplicate_loader"
+    },
+    {
+      "id": "legacy_scripthook",
+      "patterns": ["ScriptHook.dll", "ScriptHookDotNet.asi"],
+      "severity": "warning",
+      "reason_key": "installer.conflict.legacy_scripthook"
+    }
+  ],
+  "save_paths": [
+    "%DOCUMENTS%\\Rockstar Games\\GTA IV\\Profiles",
+    "%LOCALAPPDATA%\\Rockstar Games\\GTA IV\\savegames"
+  ]
+}

@@ -1,0 +1,12 @@
+handle_path /ivcoop/beta/* {
+	@manifest path /latest.json
+	@download path /latest.json /ivcoop-*.asi
+	header @manifest Cache-Control "no-store"
+	handle @download {
+		root * {$IVCOOP_FEED_ROOT:/srv/ivcoop-updates/beta}
+		file_server
+	}
+	respond 404
+}
+
+respond 404

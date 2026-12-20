@@ -1,0 +1,458 @@
+# HANDOFF — Estado atual do IV-COOP para agentes de IA
+
+> **Leia este arquivo antes de começar qualquer tarefa e atualize-o ao terminar cada tarefa.**
+> Ele é a memória compartilhada entre agentes (Claude, Antigravity/Gemini, Codex etc.). A regra está em `AGENTS.md` → "Registro de Handoff".
+
+## Como atualizar (obrigatório para todo agente)
+1. **Ao começar:** leia "Último passo", "Próximos passos" e "Pendências conhecidas" para não repetir nem desfazer trabalho.
+2. **Ao terminar cada tarefa** (mesmo pequena, mesmo se falhar ou ficar pela metade):
+   - Reescreva **"Último passo"** com o que acabou de ser feito.
+   - Adicione uma linha **no topo** do **"Histórico"** (mais recente primeiro).
+   - Ajuste **"Estado atual"**, **"Próximos passos"** e **"Pendências conhecidas"** se mudaram.
+3. Seja factual: diga o que foi **verificado** (build, testes, jogo) e o que **não** foi. Nunca registre como pronto algo não testado.
+4. **Nunca** escreva senhas, chaves privadas, tokens ou dados pessoais aqui. Cite apenas o caminho onde ficam.
+5. Formato da linha do histórico: `AAAA-MM-DD — <agente> — <o que foi feito> — <verificação> — <arquivos/rev. publicada>`.
+
+---
+
+## Último passo
+**2026-12-20 — Claude (Claude Code) — `rage_game_bridge.cpp` reescrito (incidente resolvido) + rev. 40: polícia em carros e efeito de tiro**
+- **Pedido do usuário:** "Reescreva o arquivo" (depois do incidente abaixo), terminando a rev. 40 ("Polícia em carros e efeitos de tiro").
+- **Incidente:** às 13:36 um script Python com `open(p,'w').write(open(p).read())` zerou `src/game/rage_game_bridge.cpp` (o `w` zera antes do `read`). Não havia cópia (repositório sem commits).
+- **Reconstrução (2.393 linhas):** cada função foi recuperada do texto mais recente encontrado nos transcripts (`~/.claude/projects/...gtaiv-coop/*.jsonl` e `~/.codex/sessions/2026/12/19/*.jsonl`), com as edições posteriores reaplicadas por ordem de data. Ferramentas e trechos estão no scratchpad da sessão (temporário).
+  - **Recuperadas verbatim** (texto completo nos registros): quase todo o arquivo: `Refresh`, `ReadLocalPlayerSnapshot`, ped remoto (spawn/update/drive-by/arma/identidade), dano, `CollectWorldEntities`, `ApplyWorldEntity`, missão, cutscene, polícia a pé, explosões, revive/respawn/reset, `BindWorldVehicle`, `SetPedVehicleSeat`, carroceria/faróis, ambiente, spawn/teleporte, estado do carro, procurado, cheats, `EnterNearestPartnerCarAsPassenger`, `BoardNearbyTaxi`, `TakeWorldDamageDealt`, `ApplyWorldDamage`.
+  - **Reescritas por mim** (texto final perdido; refeitas pelo comportamento descrito e pelos chamadores): `LeaveLocalVehicleSeat`, final de `ReadLocalVehicle` (ordem das leituras), final de `ApplySeat` (decisão andar até a porta × warp), final de `ReleaseVehicle`, `ApplyRemoteVehicle`, `RemoveWorldEntity`, `SetWorldMirror` (densidades/polícia aleatória), `IsLocalVehicleJumpCinematic`, `SetSharedVehicleCinematic`, `IsLocalEnteringCar`, `CountMirroredEntities`, `ApplyWantedLevel` (pode ter perdido extras da versão de 15 linhas).
+  - **Removido:** `SET_PLAYER_KEEPS_WEAPONS_WHEN_RESPAWNED` em `SetRespawnFallback` (a nativa já não estava no catálogo; as armas voltam pelo inventário de respawn).
+  - **Conferência:** todas as 202 nativas do catálogo estão em uso no código (as 2 que sobraram, `IS_CAR_DEAD` e `PLAYER_HAS_CHAR`, não aparecem em nenhum registro de uso nem no binário da rev. 39). Os textos de log embutidos no binário batem com os da rev. 39, e as contagens de nativas no `.asi` só diferem em 4 (inlining e novas chamadas).
+- **Rev. 40, polícia em carros** (`DirectPoliceAtPartners`, host): policial no carro com parceiro a ≤ 150 m: motorista persegue a réplica (`TASK_CAR_MISSION_PED_TARGET`, missão 4, 30 m/s, renovado a cada 4 s); passageiro a ≤ 40 m faz drive-by (`TASK_DRIVE_BY`, a cada 3 s); a ≤ 20 m com o carro devagar (< 3 m/s, `GET_CAR_SPEED`) desce (`TASK_LEAVE_CAR`) e passa a `TASK_COMBAT` a pé. Modo guardado em `PoliceTarget.mode`. No convidado, um policial passageiro espelhado que está atacando o jogador local faz `TASK_DRIVE_BY` real nele (renovado a cada 3 s; limpo ao parar).
+- **Rev. 40, efeito de tiro:** o tiro do parceiro (a pé e no drive-by) mostra o traçante com `FIRE_SINGLE_BULLET` de dano 0 (o dano real continua vindo pelos eventos de dano).
+- **Verificado:** build sem erros nem avisos, CTest 100%, 35 pytest, FSD 0. **Publicada rev. 40** (`0.1.39-phase3-beta`, SHA `07f34dd7…5cc8ae`): assinatura e SHA conferidos pela URL pública; espelho em `dist/proxmox/feed/`.
+- **Não verificado:** nada testado no jogo. Como as funções reescritas podem diferir das originais, a rev. 40 precisa de um **teste geral** (ver "Testes pendentes"), não só dos itens novos.
+- **Dados do ambiente retirados do git** a pedido do usuário: IPs (público, Proxmox, CT103, gateway, outra máquina), usuário `root`, caminho com o nome do usuário e modelo do roteador viraram marcadores em `HANDOFF.md` e `docs/RELAY.md`; os valores reais estão em `.cache/ivcoop-publisher/servers.local.md` (ignorado). O código já não tinha nada disso (o relay vem vazio e só é definido na build). O commit inicial foi refeito (`--amend`, nunca houve push), então o histórico não guarda os valores antigos.
+- **Primeiro commit no git feito** a pedido do usuário (branch `main`, 124 arquivos; `build/`, `dist/`, `.cache/`, `*.pem` e binários ficam fora pelo `.gitignore`). Não houve push (não há remoto configurado).
+
+### Passo anterior — rev. 39 (Claude, 2026-12-20)
+**Fase 2, faróis e recarga (protocolo 5, compatível com a rev. 38)**
+- **Pedido do usuário:** "Faróis e recarga".
+- **Sem mudar o protocolo:** o byte `lights_on` do `VehicleSnapshot` virou `lights` (bits `VehicleLight::Headlights` e `TaxiLight`; valores acima de 3 são recusados). Um `true` da rev. 38 é lido como farol aceso. Nova flag `PlayerAnimFlag::Reloading` (1<<14), que a rev. 38 ignora.
+- **Faróis:**
+  - o GTA IV não tem nativa que leia se o farol está aceso. O motorista envia "farol aceso" pelo relógio dele (20h–6h, o farol automático da noite) e a luz de táxi livre de verdade (`ARE_TAXI_LIGHTS_ON`);
+  - réplica: `FORCE_CAR_LIGHTS` 2 (aceso) ou 0 (volta à lógica do jogo) e `SET_TAXI_LIGHTS`, só quando mudam;
+  - **limite:** ligar/desligar o farol na mão (tecla) **não** é sincronizado; exigiria ler o estado do farol na memória do veículo (engenharia reversa com o jogo rodando, assinatura em `src/game/signatures/`). Os valores 0/2 de `FORCE_CAR_LIGHTS` não estão confirmados no jogo.
+- **Recarga:**
+  - também não há nativa "está recarregando": a pé, pente vazio com munição sobrando (`GET_AMMO_IN_CLIP` + `GET_AMMO_IN_CHAR_WEAPON`) = recarga automática em andamento; pente que **cresceu** na mesma arma = recarga manual que acabou de terminar (enviada por 600 ms, chega atrasada);
+  - réplica: na subida da flag, `SET_AMMO_IN_CLIP 0` na arma dela, para a IA recarregar (tem munição de reserva). Ignorado no carro e com a arma esvaziada pelo drive-by;
+  - **não confirmado no jogo:** se a IA da réplica recarrega na hora com o pente vazio (talvez só quando for mirar).
+- **199 nativas** (+ `ARE_TAXI_LIGHTS_ON`, `FORCE_CAR_LIGHTS`, `GET_AMMO_IN_CLIP`, `SET_AMMO_IN_CLIP`, `SET_TAXI_LIGHTS`, conferidas no catálogo SC-CL e na referência em `.cache/`).
+- **Testes:** codec do byte de luzes (bit inválido recusado, os dois bits aceitos); farol e luz de táxi do carro do convidado chegam à réplica do host; flag de recarga chega à réplica.
+- **Publicada rev. 39** (`0.1.38-phase3-beta`, SHA `56d43e67…8e120d`). Build sem avisos, CTest, 35 pytest, FSD, assinatura/SHA pela URL pública (bate com o build local) e espelho ok. **Não testado no jogo.**
+
+### Passo anterior — rev. 38 (Claude, 2026-12-20)
+**Fase 2: drive-by e portas/janelas do carro (protocolo 5)**
+- **Pedido do usuário:** "Drive-by e portas do carro" (dos itens restantes da Fase 2).
+- **Protocolo 5** (todos precisam da rev. 38): `VehicleSnapshot` ganha 3 bytes no fim: `doors_open`, `doors_damaged` (portas 0 diant. esq., 1 diant. dir., 2 tras. esq., 3 tras. dir., 4 capô, 5 porta-malas) e `windows_broken` (janelas 0–5). Bits acima de 6 são recusados. Nova flag `PlayerAnimFlag::DriveBy` (1<<13) no snapshot do jogador (sem mudar o formato dele).
+- **Drive-by:**
+  - quem atira: `IS_PED_DOING_DRIVEBY` no carro liga `DriveBy`, e a direção/inclinação vem da câmera (igual à mira a pé);
+  - réplica sentada: `SET_CHAR_WILL_DO_DRIVEBYS` + `TASK_DRIVE_BY` na coordenada mirada (25 m), renovado quando a mira muda (≥ 250 ms) ou a cada 1,5 s; ao parar, `CLEAR_CHAR_TASKS`;
+  - **só visual:** a arma da réplica fica **sem munição** (`SET_CHAR_AMMO 0`), para nunca disparar balas de verdade no outro PC (o dano do atirador já chega pelos eventos de dano de jogador/mundo). Ao descer do carro, a munição da arma volta a 9999 para a mira a pé;
+  - **não confirmado no jogo:** os parâmetros de `TASK_DRIVE_BY` (ângulo 360, 0, false, 100) vêm do catálogo sem nomes; e a réplica pode recusar o drive-by sem munição. Se não aparecer nada, testar com munição e outra solução para as balas.
+- **Portas e janelas:**
+  - o motorista lê 4×/s (cache, 18 nativas por leitura): `GET_DOOR_ANGLE_RATIO > 0,3` = aberta, `IS_CAR_DOOR_DAMAGED`, `IS_VEH_WINDOW_INTACT`;
+  - réplica: `OPEN_CAR_DOOR`/`SHUT_CAR_DOOR` na mudança e a cada 0,5 s; dano só acumula (`BREAK_CAR_DOOR`, `SMASH_CAR_WINDOW`);
+  - **não confirmado no jogo:** se `IS_CAR_DOOR_DAMAGED` significa porta arrancada ou só amassada (se for amassada, a réplica arrancaria a porta à toa), e quais índices de janela são o para-brisa.
+  - só carros dirigidos por parceiros (não o tráfego espelhado nem carros parados).
+- **194 nativas** (+ `BREAK_CAR_DOOR`, `GET_DOOR_ANGLE_RATIO`, `IS_CAR_DOOR_DAMAGED`, `IS_PED_DOING_DRIVEBY`, `IS_VEH_WINDOW_INTACT`, `OPEN_CAR_DOOR`, `SET_CHAR_WILL_DO_DRIVEBYS`, `SHUT_CAR_DOOR`, `SMASH_CAR_WINDOW`, `TASK_DRIVE_BY`, conferidas no catálogo SC-CL e na referência em `.cache/`).
+- **Testes:** codec das máscaras (ida e volta, bits inválidos e snapshot do protocolo 4 recusados); portas/janelas do carro do convidado chegam à réplica do host e fechar a porta propaga; flag `DriveBy` e inclinação chegam à réplica.
+- **Publicada rev. 38** (`0.1.37-phase3-beta`, SHA `678a1c26…9cc50`). Build sem avisos, CTest, 35 pytest, FSD, assinatura/SHA pela URL pública (bate com o build local) e espelho ok. **Não testado no jogo.**
+
+### Passo anterior — rev. 37 (Claude, 2026-12-20)
+**Fase 2: polícia do host contra o convidado e explosões sincronizadas (protocolo 4)**
+- **Pedido do usuário:** "Polícia e explosivos" (dos itens restantes da Fase 2).
+- **Protocolo 4** (todos precisam da rev. 37): pedestres do espelho ganham `weapon` (arma na mão) e `target_player`, com a flag `Attacking`; novo pacote `WorldExplosion` (54, também em `data/protocol/packets.json`).
+- **Polícia contra o convidado:**
+  - host, 1×/s com estrelas (`DirectPoliceAtPartners`): policial **a pé** (tipo de ped 6 ou modelo de policial) mais perto de um parceiro do que do host, a até 60 m, recebe `TASK_COMBAT` contra a réplica do parceiro (renovado a cada 4 s); sem estrelas ou fora do alcance, `CLEAR_CHAR_TASKS` devolve o policial à IA dele;
+  - o alvo vai no espelho do mundo; o runtime do convidado só mantém `Attacking` quando o alvo é ele;
+  - convidado: o policial espelhado recebe a arma do host (pistola se nenhuma) e faz `TASK_COMBAT` contra o jogador local, com a IA do próprio jogo; tiros, mira e dano são locais e reais. A posição só é corrigida acima de 12 m (os dois lados perseguem o mesmo jogador);
+  - **limite:** policiais em carros continuam com a IA do host (perseguem só o host).
+- **Explosões:**
+  - detecção a cada tick (`DetectExplosion`): `IS_EXPLOSION_IN_SPHERE` (raio de 120 m) nos tipos sincronizados 0–7 e 12–14 (granada, molotov, foguete, combustível, carro, avião, bomba de gasolina, moto, barco, navio, caminhão), depois busca binária com `IS_EXPLOSION_IN_AREA` até uma caixa de ~2 m. A metade testada primeiro alterna, para achar várias explosões ao mesmo tempo. Repetições a até 6 m em 3 s são ignoradas;
+  - "causada por mim" = a munição de alguma arma explosiva caiu nos últimos 10 s (granada, molotov, RPG, lança-granadas, pipe bomb, AA12 explosiva, sniper explosiva, sticky bomb);
+  - convidado só envia o que causou; o host envia toda explosão perto dele ou dos parceiros (um foco por tick) e repassa as dos convidados aos outros;
+  - reprodução com `ADD_EXPLOSION`; a explosão reproduzida entra na lista de recentes, então nunca é detectada e reenviada (regra 7). Limite de 10 por segundo;
+  - Fogo Amigo desligado: explosão de **outro jogador** a até 20 m deixa o jogador local invencível por 1,5 s. Explosões do mundo (carro do host) machucam normalmente;
+  - a invencibilidade do jogador agora tem um só ponto de aplicação (`RefreshInvincibility`: revive, cutscene e escudo de explosão). De quebra, a falha de revive agora também desfaz a invencibilidade.
+  - **limite:** só a explosão é sincronizada, não o voo da granada/foguete nem a animação de arremesso.
+- **184 nativas** (+ `ADD_EXPLOSION`, `IS_EXPLOSION_IN_AREA`, `IS_EXPLOSION_IN_SPHERE`, `TASK_COMBAT`, conferidas no catálogo SC-CL e na referência em `.cache/`). Os números dos tipos de explosão 3–14 vêm do enum do GTA IV, não do catálogo (que só lista 0–2): **confirmar no jogo**.
+- **Testes:** novo `TestPoliceAndExplosions` (codec de alvo/arma e de explosão; host chama a polícia com e sem estrelas; convidado só ataca com o próprio alvo; granada do convidado reproduzida no host com escudo e sem eco; explosão do mundo sem escudo; foguete do host com escudo; explosão não causada pelo convidado não é enviada).
+- **Publicada rev. 37** (`0.1.36-phase3-beta`, SHA `a8f1c535…49440`). Build sem avisos, CTest, 35 pytest, FSD, assinatura/SHA pela URL pública (bate com o build local) e espelho ok. **Não testado no jogo.**
+
+### Passo anterior — rev. 36 (Claude, 2026-12-20)
+**Fase 3: recompensa da missão, chamada automática e cutscene sem parceiros**
+- **Pedido do usuário:** "Seguir com a Fase 3" (sem testar no jogo antes).
+- **Recompensa da missão** (`MissionRewardSync`, tipo 68):
+  - o host guarda o dinheiro (`STORE_SCORE`, `0x1E203014`) quando sai do free roam e compara ao voltar;
+  - se ganhou, envia o valor aos convidados (limite de $1.000.000), e cada um soma ao próprio dinheiro com `ADD_SCORE` (`0x537379A8`). O convidado nunca reenvia;
+  - heurística: missão falhada não paga (não há ganho), mas o que o host gastar durante a missão reduz o valor;
+  - HUD por 6 s: `status.mission_reward` (convidado) e `status.mission_reward_shared` (host).
+- **Chamada automática:** 1,5 s depois de a missão ficar jogável (fim da cutscene de abertura, se houver), o host envia o mesmo "venham até mim" da tecla Y, uma vez por missão. Quem está a até 25 m ignora. O Y manual continua igual.
+- **Cutscene do host:**
+  - o host esconde as réplicas dos parceiros (sem desenho nem colisão; reaplicado a cada tick, cobre quem entra no meio e réplicas recriadas);
+  - o convidado esconde o boneco do host e fica invencível (`SET_PLAYER_INVINCIBLE`) até a cutscene acabar. Um revive em andamento devolve esse estado ao terminar, e o fim da sessão limpa tudo.
+- **180 nativas** (+ `ADD_SCORE` e `STORE_SCORE`, conferidas no catálogo SC-CL e na referência em `.cache/`).
+- **Testes:** `TestMissionSync` ampliado (codificação da recompensa e limite, chamada automática, parceiros escondidos e proteção na cutscene, recompensa de $2500 paga uma vez, missão sem ganho não paga).
+- **Publicada rev. 36** (`0.1.35-phase3-beta`, SHA `600b528c…dcfb6`), protocolo 3. Build sem avisos, CTest, 35 pytest, FSD, assinatura/SHA pela URL pública (bate com o build local) e espelho `dist/proxmox/feed/` ok. **Não testado no jogo.**
+- **Itens da Fase 3 não feitos e por quê:** objetivos/legendas do host exigem interceptar o texto da tela (engenharia reversa com o jogo rodando); inimigos da missão no espelho exigem decidir como espelhar entidades de script; esperar no marcador exige detectar o marcador.
+
+### Passo anterior — rev. 35 (Claude, 2026-12-20)
+**início da Fase 3 (missões e cutscenes v1, backup de saves por sessão)**
+- **Pedido do usuário:** "Iniciar Fase 3". Sem teste no jogo (os testes entram na lista em aberto).
+- **Modelo:** a história do **host** conduz a sessão (autoridade do host, como na Fase 2). O convidado não roda a missão; ele acompanha o host e vê o estado na tela.
+- **Detecção no host** (`RageGameBridge::ReadMissionStatus`, a cada 250 ms):
+  - em missão: `GET_MISSION_FLAG` (`0x2BC64736`);
+  - em cutscene: `GET_CUTSCENE_TIME > 0` e `!HAS_CUTSCENE_FINISHED`;
+  - nome da missão: o script thread **mais novo** vivo quando a flag sobe (`signatures::NewestScriptThreadName`, lido da `ScriptThreadArray`). É uma heurística: pode pegar outro script iniciado junto.
+- **Protocolo** (tipos já reservados; **sem mudar o protocolo 3**, pacotes desconhecidos são ignorados):
+  - `MissionStateSync` (64): estado, nome, votos, jogadores; enviado na mudança e a cada 2 s;
+  - `CutsceneSkipVote` (81): convidado → host, só o próprio `player_id`;
+  - `MissionForceStart` (66): "venham até mim" com um ponto de spawn ao lado do host (reusa o teleporte seguro da entrada).
+- **Tecla Y** (só com o jogo em foco):
+  - na cutscene do host: vota para pular, um voto por cutscene. Com todos votando, o host chama `STOP_CUTSCENE` (`0x50FF1428`); o script da missão segue ao ver `HAS_CUTSCENE_FINISHED`. **Não confirmado no jogo**;
+  - host em missão sem cutscene: traz os parceiros até ele (limite de 1 a cada 5 s).
+- **HUD:** linha azul com o estado (`status.mission_cutscene_vote`, `status.mission_host_running`, `status.mission_host_pull`, em pt-BR/en-US).
+- **Backup de saves por sessão (regra 6 do AGENTS):**
+  - antes de abrir o jogo, o launcher copia as pastas de `save_paths` do manifesto para `%LOCALAPPDATA%\IV-COOP\save_backups\<data-hora>\`, mantendo as 5 mais novas (`snapshot_saves` em `src/installer/ivcoop_installer.py`);
+  - se o backup falhar, **o jogo não abre** (`launcher.error.save_backup`);
+  - o launcher **não** se atualiza pelo feed. O pacote novo em `dist/proxmox/ivcoop-launcher.zip` precisa ser entregue aos jogadores à mão; o zip anterior ficou no scratchpad da sessão.
+- **178 nativas** (+ `GET_MISSION_FLAG`, `GET_CUTSCENE_TIME`, `HAS_CUTSCENE_FINISHED`, `STOP_CUTSCENE`, conferidas no catálogo).
+- **Testes:** novo `TestMissionSync` (ENet loopback: estado chega ao convidado, puxar, votos 1/2 → 2/2 → pula uma vez, volta ao free roam) e 2 pytest (snapshot e bloqueio do launcher).
+- **Publicada rev. 35** (`0.1.34-phase3-beta`, SHA `95f8d2c2…76745`). Build, CTest, 35 pytest, FSD, assinatura/SHA pela URL pública e espelho ok. **Não testado no jogo.**
+
+### Passo anterior — rev. 34 (Claude, 2026-12-20)
+**cheats desfeitos por completo, cover do parceiro, testes pendentes consolidados**
+- **Decisão do usuário:** seguir sem testar no jogo; os testes ficam em aberto na seção "Testes pendentes no jogo", consolidada nesta sessão (revs. 15–34).
+- **Política de cheats completa:**
+  - `RecordCheatFreeState` (a cada 0,5 s sem cheat) grava vida, procurado, armas por slot (1–11) + munição + arma na mão, clima e o carro mais próximo (8 m);
+  - `UndoCheat` restaura tudo:
+    - armas: `REMOVE_ALL_CHAR_WEAPONS` e devolve as anteriores com munição e a arma na mão;
+    - clima: só no host (no convidado, a sincronização do host já corrige);
+    - carro gerado: apaga o carro **parado, vazio**, a até 8 m, que não era o mais próximo antes e não é de jogador, réplica ou espelho;
+  - só age depois do primeiro registro (`safe_state_recorded_`);
+  - **o colete não é desfeito**: nenhuma nativa reduz colete.
+- **Cover do parceiro:**
+  - flag `InCover` vem de `IS_PED_IN_COVER`;
+  - a réplica faz `TASK_PUT_CHAR_DIRECTLY_INTO_COVER(int ped, float x, float y, float z, int time)`. Assinatura do HappinessMP **confirmada no handler do exe** (`0xBBA480`: `args[1..3]` via `movss`, `args[0]`/`args[4]` inteiros);
+  - no cover, as tarefas de andar/mirar ficam suspensas; ao sair, `CLEAR_CHAR_TASKS`.
+- **Relay P2P (hole punching) analisado e despriorizado:**
+  - o relay roda na LAN do host (vê o host como `<GATEWAY_LAN>`), então uma tentativa direta a partir da internet falharia sempre e só somaria ~2 s a cada entrada; com CGNAT também não funcionaria;
+  - a autenticação de registro exigiria uma chave embutida no `.asi` (extraível), sem segurança real.
+- **174 nativas**, todas conferidas com o catálogo.
+- **Publicada rev. 34** (`0.1.33-phase2-beta`, SHA `70dcf14f…92cc7`), protocolo 3. Build sem avisos, CTest, 33 pytest, FSD, assinatura/SHA e espelho ok. **Não testado no jogo.**
+
+### Passo anterior — rev. 33 (Claude, 2026-12-20)
+** experimento 3a, parceiros como player peds (`CREATE_PLAYER`)**
+- **Opção local e experimental**, padrão **desligado**: tecla **=** no F9, dentro de uma sessão (`ToggleExperimentalPlayerPeds`); linha `menu.player_peds` no menu; desligada ao encerrar a sessão.
+- **Ligada** (`RageGameBridge::SpawnPartnerAsPlayer`):
+  1. cada parceiro vira um jogador do jogo via `CREATE_PLAYER(slot, x, y, z, &player)`, com slot 1–3 (`id < local_id ? id + 1 : id`; o slot 0, local, nunca é usado);
+  2. `CHANGE_PLAYER_MODEL` → `GET_PLAYER_CHAR` (o modelo recria o ped);
+  3. `SET_PLAYER_CONTROL(player, false)`, para as tarefas de movimento atuais conduzirem o ped; o resto do setup é o mesmo do ped NPC.
+- **Não há como apagar um player:** `DELETE_PLAYER()` não recebe parâmetro e remove o **jogador local**, **nunca usar**. Ao sair, o ped é escondido (`SET_CHAR_VISIBLE` / `SET_CHAR_COLLISION` false, `FREEZE_CHAR_POSITION`) e reaproveitado para o mesmo id (`created_players_`). Peds escondidos são excluídos da varredura do mundo (`IsPlayerPed`).
+- **Falha** (player ≤ 0, igual ao local ou sem ped): volta sozinho a peds NPC e desliga o experimento.
+- **Cada passo vai para o `ivcoop.log`:** `Experimental player ped: CREATE_PLAYER(slot N) -> player M`, `partner X is game player M` ou a falha.
+- **Objetivo do teste no jogo:** descobrir se o `CREATE_PLAYER` funciona fora do modo online, se o ped tem as animações de jogador e se aparece algum efeito colateral (HUD, câmera, missões). Só depois disso vem o 3b (repassar os controles do parceiro), que exige depuração com o jogo rodando.
+- **Publicada rev. 33** (`0.1.32-phase2-beta`, SHA `76e43e42…05a8`), protocolo 3. Build sem avisos, CTest (alternância local, exige sessão, passa o ID local, desliga ao desconectar), 33 pytest, FSD, assinatura/SHA e espelho ok. **Não testado no jogo.**
+
+### Passo anterior — rev. 32 (Claude, 2026-12-20)
+** rotação dos carros pela física (`CPhysical::SetTurnSpeed`)**
+- **Engenharia reversa (exe CE 1.2.0.59 deste PC):**
+  - só existem **duas** funções com a estrutura do setter de velocidade: `0xB25F10` (chama o `phInst` vtable `+0xA8`) e `0xB26060` (vtable `+0xB0`);
+  - a `0xB26060` é chamada pela nativa `SET_OBJECT_INITIAL_ROTATION_VELOCITY` (impl `0xA06A30`): é o **`CPhysical::SetTurnSpeed`**. Os chamadores de `0xB25F10` (`SET_OBJECT_INITIAL_VELOCITY`, `SET_CHAR_VELOCITY`, `SET_CAR_FORWARD_SPEED`) reconfirmam o `SetMoveSpeed`.
+- **Implementado:**
+  - `ResolvePhysicsAddresses` também deriva o `set_turn_speed` em tempo de execução: handler → impl → chamada cujo alvo casa com o padrão "gêmeo" e tem `FF 92 B0 00 00 00` em `+0x89`. Ele é opcional. O `SetMoveSpeed` agora também exige `FF 92 A8 00 00 00` em `+0x89`. Replay offline contra o exe: ok.
+  - `rage::SetVehicleTurnSpeed` (rad/s, eixos do mundo).
+  - `BlendVehicleRotation` (`replica_motion.hpp`, testado):
+    - no chão, só guinada = taxa de giro do alvo (estimada entre alvos consecutivos, até ±3 rad/s) + erro ÷ 0,2 s (máximo 4 rad/s); pitch e roll ficam com a suspensão;
+    - no ar, o erro completo (eixo-ângulo de `alvo·conj(atual)`);
+    - acima de 25°, `SET_VEHICLE_QUATERNION` direto.
+  - `BlendReplicaCar` usa o `SetTurnSpeed` quando disponível (sem teleportes de orientação); senão, o caminho da rev. 31.
+- **Avaliado e não feito:** corrigir peds por `SetPedMoveSpeed`. O deslocamento a pé no GTA IV vem da animação e reescreve a velocidade a cada frame (o ped "patinaria"); a solução real é o item de controles abaixo.
+- **Pesquisa do item "animações como no online":**
+  - existe a nativa `CREATE_PLAYER(uint playerId, x, y, z, Player*)` (`0x335E3951`), usada pelos scripts do modo online: pode criar o parceiro como player ped real;
+  - reproduzir os **controles** do parceiro nele (como o IV-Network, `CPad`/`IPadData`, troca de pad durante o processamento do player remoto) exige localizar e interceptar o processamento de entrada **com o jogo rodando** (depurador); não dá para validar só estaticamente.
+- **Publicada rev. 32** (`0.1.31-phase2-beta`, SHA `f26c21c3…bf66c`), protocolo 3. Build sem avisos, CTest (testes de rotação em `TestVehicleBlend`), 33 pytest, FSD, assinatura/SHA pela URL pública e espelho ok. **Não testado no jogo.** O log deve mostrar `Engine physics ready (CPhysical::SetMoveSpeed + SetTurnSpeed)`.
+
+### Passo anterior — rev. 31 (Claude, 2026-12-20)
+** veículos movidos pela física do motor, como no online do GTA IV**
+- **Relato do usuário (rev. 30 no jogo):** sincronização ruim, NPCs não sincronizam, **veículos sempre "rebaixados"**, animações ruins entre jogadores. Pedido: trazer como o GTA IV online funciona.
+- **Diagnóstico:**
+  - As réplicas de carro eram movidas por nativas de script de teleporte/empurrão (`SET_CAR_COORDINATES_NO_OFFSET`, `SET_VEHICLE_QUATERNION`, `SET_CAR_FORWARD_SPEED`) várias vezes por segundo. Teleportes reiniciam a suspensão, e o carro senta no chassi (causa provável do "rebaixado").
+  - O online do GTA IV (e o IV-Network, `GTA-Network/IV-Network`, `CVehicleEntity::Interpolate` / `CPlayerEntity::Deserialize`) aplica **velocidade linear/angular direto na física** (`CPhysical::SetMoveSpeed/SetTurnSpeed`), compensa o erro de posição em ~100–400 ms e só teleporta acima de ~20 m.
+  - Para o jogador a pé, eles reproduzem o **estado dos controles** num player ped (`SetControlState`), e a animação nativa roda.
+- **Engenharia reversa no `GTAIV.exe` CE 1.2.0.59 deste PC** (estática, com `pefile`):
+  - registro das nativas: `push <handler>; push <hash>; call <register>`;
+  - `SET_CHAR_VELOCITY` (handler `0xBA1B70`) → impl `0xBAC700`: `mov ecx,[0x18B6F1C]` (pool de peds), `call 0x499D20` (`CPool::GetAt(handle)`), `call 0xB25F10` (**`CPhysical::SetMoveSpeed(const CVector*)`**, thiscall, `ret 4`, repassa ao `phInst` via vtable+0xA8);
+  - `GET_CAR_SPEED_VECTOR` (handler `0xBC5C60`) → impl `0xBCAA10`: `mov ecx,[0x12E22A4]` (pool de veículos), mesmo `GetAt`;
+  - a região de `0x499D20` está cifrada em disco (só decodifica em execução): **não presuma bytes dela**.
+- **Implementado:**
+  - `signatures::ResolvePhysicsAddresses` **deriva tudo em tempo de execução** a partir dos handlers, sem endereço fixo. Valida os padrões das duas impls, o `GetAt` comum, o prólogo do `SetMoveSpeed` (`56 8B F1 8B 46 38 85 C0`) e os slots de pool dentro da imagem. O replay offline em Python bate com o exe real.
+  - `rage::HasEnginePhysics` / `SetPedMoveSpeed` / `SetVehicleMoveSpeed`: resolvem preguiçosamente na thread de script, com chamada protegida por SEH (thiscall via `__fastcall`). Em qualquer falha caem para as nativas antigas e logam.
+  - `BlendVehicleMotion` (`replica_motion.hpp`, puro/testado):
+    - velocidade = velocidade do motorista + erro/0,3 s (máximo 10 m/s);
+    - no chão, a altura e a velocidade vertical ficam com a física;
+    - teleporte só acima de 15 m (`SET_CAR_COORDINATES` com apoio no chão);
+    - rotação corrigida acima de 4°, no máximo 4×/s (imediato acima de 25°).
+  - `DriveReplicaCar` usa isso primeiro.
+  - **Diagnóstico de NPCs** a cada 10 s no `ivcoop.log`:
+    - host: `World mirror (host): tracking P peds and C vehicles…` / `sending N entities to player X`;
+    - convidado: `host sent … ; in game now …` (`CountMirroredEntities`).
+  - Bug achado na revisão: a janela de 48 bytes não alcançava a chamada no handler (+0x2C); corrigido para 64.
+- **Publicada rev. 31** (`0.1.30-phase2-beta`, SHA `4f1e49d5…bebaa`), protocolo 3 (compatível com a rev. 30). Build sem avisos, CTest (com `TestVehicleBlend`), 33 pytest e FSD ok; assinatura/SHA pela URL pública ok; espelho `dist/proxmox/feed/` atualizado. **Não testado no jogo.** No log deve aparecer `Engine physics ready (CPhysical::SetMoveSpeed)…`.
+
+### Passo anterior (Claude, 2026-12-20 — validação do HANDOFF)
+- Validado o HANDOFF contra o feed, os artefatos, o cache do CMake, o plugin instalado, os serviços do CT103 e os logs do jogo.
+- O build reproduzia o SHA da rev. 30.
+- A sessão da rev. 30 caiu às 01:03 (`Lost connection to host`), e o log do host não estava disponível.
+
+## Estado atual (resumo)
+- **Repositório git:** branch `main` com commits desde 2026-12-20 (primeiro commit = estado da rev. 40). Sem remoto. Faça commit a cada tarefa concluída. As builds chegam aos jogadores pelo feed do launcher, não pelo git.
+- **Build:** `cmake --preset win32-release` + `cmake --build --preset win32-release` gera `build/win32-release/Release/ivcoop.asi` (Win32/x86). Testes: `ctest --preset win32-release`, `python tools/fsd_check.py`, `python -m pytest tests`. Tudo passava em 2026-12-20 (validado: o código atual reproduz o SHA da rev. 30).
+- **Endereços reais (IP público, Proxmox, CT103, roteador):** só no arquivo local `.cache/ivcoop-publisher/servers.local.md` (fora do git). Os documentos usam os marcadores `<IP_PUBLICO>`, `<IP_PROXMOX>`, `<IP_CT103>` e `<GATEWAY_LAN>`.
+- **Feed de atualização (launcher):** container **CT103 `ivcoop-updates`** no Proxmox `<IP_PROXMOX>` (SSH com chave), arquivos em `/srv/ivcoop-updates/beta/`. URL pública: `https://<IP_PUBLICO>:18443/ivcoop/beta/latest.json` (CA interna do Caddy). Chave de assinatura: `.cache/ivcoop-publisher/signing/release-private.pem`. Revisões assinadas ficam em `dist/proxmox/beta-revision-N/`. Passo a passo em `docs/AUTOUPDATE.md` e na seção "Publicar uma revisão" abaixo.
+- **Revisão publicada e verificada atualmente:** **40** (`0.1.39-phase3-beta`, SHA-256 `07f34dd7e5116135decd10e939f6e99b9d4a9f8de18a4447912a7a94845cc8ae`), **protocolo 5** (compatível com as revs. 38–39). Build local em `build/win32-release/Release/ivcoop.asi`, artefato assinado em `dist/proxmox/beta-revision-40/` e espelho em `dist/proxmox/feed/`.
+- **`src/game/rage_game_bridge.cpp` foi reconstruído na rev. 40** depois de ser zerado (ver "Último passo"): parte das funções foi reescrita e precisa de teste geral no jogo.
+- **Mudanças da rev. 34:** desfazer completo de cheats (armas, carro gerado, clima); cover do parceiro.
+- **Mudanças da rev. 33:** experimento local (tecla = no F9) com parceiros como player peds via `CREATE_PLAYER`.
+- **Mudanças da rev. 32:** rotação dos carros réplica por `CPhysical::SetTurnSpeed` (derivado em tempo de execução).
+- **Mudanças da rev. 31:** carros réplica movidos por `CPhysical::SetMoveSpeed` (resolvido em tempo de execução) no estilo do netcode do GTA IV; diagnóstico periódico do espelho de NPCs.
+- **Mudanças da rev. 27:** a captura em memória e a reposição de armas substituem a nativa `0x6C321179`, que falhou no log da rev. 26. O espelho ativa após receber NPCs do host e usa lotes de até 20 entidades. As réplicas de veículos corrigem posição e rotação progressivamente, com reposicionamento direto para grandes desvios.
+- **Mudanças da rev. 28:** inclui protocolo 2, identidade compartilhada do carro de tráfego, os ajustes de corrida e condução e espelhamento de NPCs e veículos com base nos dados disponíveis por área. Todos os participantes precisam atualizar para a rev. 28 antes de testar.
+- **Mudanças da rev. 29:** mantém o protocolo 2. A câmera de salto alcança passageiros do mesmo carro, a entrada em veículos tem reserva local, a mira livre funciona pelo estado de câmera e o espelho conserva NPCs e tráfego durante a pausa. A descoberta foi ampliada para até 40 pedestres e 24 carros por amostragem, enviados em lotes de até 20 entidades.
+- **Mudanças da rev. 30:** protocolo 3, lista confiável de entidades do host, remoção da população local independente durante o espelho, velocidade em coordenadas do mundo e física de solo separada do estado no ar.
+- **Rede:** snapshots a ~30 Hz, carimbados com o relógio do remetente (`net::RemoteClock`), interpolação com 100 ms de atraso.
+- **Relay UDP:** `ivcoop-relay.service` no CT103 (`<IP_CT103>`), **só UDP 7788** (redirecionada no roteador). Detalhes em `docs/RELAY.md`.
+- **Implementado (Fase 1 completa em código; Fase 0 com o crash logger ligado):**
+  - Sessão ENet host/join, código de convite, descoberta LAN, handshake (protocolo/episódio/versão), reconexão, menu de sessão.
+  - Sync de jogador (ped remoto: andar/correr/sprint, agachar, pular, nadar) e de veículos de qualquer modelo (motorista/passageiro com entrada/saída animadas, correção suave, pose estacionada, táxi co-op).
+  - Crash logger: `ivcoop_crash.log`.
+  - `EpisodeGuard` + manifests em `data/episodes/`, hook de tick RAGE via MinHook + pattern scanning (CE 1.2.0.59).
+  - Instalador GUI/CLI, launcher com auto-update assinado (Ed25519), verificação de dependências.
+  - Log de diagnóstico `ivcoop.log`.
+  - Relay UDP de porta única (ninguém abre portas), com peers virtuais no ENet do host e fallback para o IP direto. **Validado no jogo.**
+  - Fase 2 (parcial): blips dos parceiros, hora/clima do host e arma na mão do parceiro (rev. 15), entrada ao lado do host (rev. 16), vida/colete e Fogo Amigo (rev. 19), rede a 30 Hz (rev. 20), revive e respawn ao lado do parceiro (rev. 21), extras do carro, procurado compartilhado e mira (rev. 22), espelho do tráfego/pedestres/polícia (rev. 23). O log da rev. 26 registra a execução parcial desses fluxos. A validação de comportamento dos dois lados continua pendente.
+- **Fase 3 v1 (rev. 35):** estado de missão/cutscene do host, voto para pular (Y) e "venham até mim" (Y), backup de saves por sessão no launcher.
+- **Fase 2 (rev. 37):** policiais a pé do host atacam o parceiro mais próximo; explosões sincronizadas (detectadas, enviadas e reproduzidas).
+- **Fase 2 (rev. 38):** drive-by visual na réplica (sem balas reais); portas abertas, portas danificadas e janelas quebradas do carro do parceiro.
+- **Fase 2 (rev. 39):** faróis noturnos e luz de táxi no carro do parceiro; animação de recarga na réplica.
+- **Fase 2 (rev. 40):** policiais em carros perseguem, fazem drive-by e descem para atacar o parceiro; traçante visual do tiro do parceiro.
+- **Fase 3 (rev. 36):** recompensa da missão do host repassada aos convidados, chamada automática no início da missão, parceiros escondidos e convidado protegido durante a cutscene do host.
+- **Só esqueleto (quase sem código):** `activities`, `skins`, `animations`, `comms`, `overlay_manager`.
+- **Nativas:** IDs em `src/game/signatures/native_ids.hpp`. Sempre tire os IDs do catálogo `NativeFunction/SC-CL` `bin/include/GTAIV/natives32.h` (assinaturas) / `consts32.h` (enums); eles **não** são hashes do nome.
+
+## Testes pendentes no jogo (em aberto)
+> Decisão do usuário (2026-12-20): seguir o desenvolvimento e deixar estes testes para depois. Ao testar, marque `[x]`, anote o resultado e guarde o `ivcoop.log` **dos dois PCs** (host e convidado). Todos usam a revisão publicada mais recente (protocolo 5 desde a rev. 38: todos na mesma revisão).
+
+**Rev. 40: teste geral depois da reconstrução do `rage_game_bridge.cpp`** (prioridade)
+- [ ] Sessão normal: entrar, andar, mirar, atirar, entrar/sair de carro como motorista e passageiro, táxi, tráfego espelhado, morte/revive, teleporte "venham até mim", missão do host. Comparar com a rev. 39 e anotar qualquer diferença.
+- [ ] Carro de tráfego tomado pelo convidado: entregue pelo host sem duplicar; ao sair, volta ao espelho e some depois.
+- [ ] Assento recusado pelo host: o convidado sai/cancela a entrada (`LeaveLocalVehicleSeat`, reescrita).
+- [ ] Polícia em carros: com procurado, viatura persegue o parceiro, passageiro atira de dentro (nos dois PCs), e os policiais descem quando o carro do parceiro para perto.
+- [ ] Traçante do tiro do parceiro aparece sem causar dano extra.
+
+**Conexão e base**
+- [ ] Queda da sessão da rev. 30 (01:03): repetir uma sessão longa (> 10 min) e, se cair, pegar o log do host.
+- [ ] Versão no F9 e faixa ao carregar mostram a revisão atual nos dois PCs.
+
+**Física dos carros (revs. 31–32)**
+- [ ] Log: `Engine physics ready (CPhysical::SetMoveSpeed + SetTurnSpeed)`; nenhum `Engine physics faulted` / `Native … faulted`.
+- [ ] Carro do parceiro e do tráfego espelhado **sem ficar rebaixado**; altura e suspensão normais.
+- [ ] Reta, curva, rampa, ré, salto: movimento suave, sem tremer nem teleportar; rodas girando.
+- [ ] Trocar o motorista; entrar como passageiro com F (porta mais próxima, sem roubar o motorista).
+
+**Mundo / NPCs (revs. 23–31)**
+- [ ] Linhas `World mirror (host): tracking …` e `World mirror (client): host sent … in game now …` a cada 10 s: os números do convidado acompanham os do host?
+- [ ] Mesmos NPCs, tráfego e polícia no mesmo cruzamento; depois de o host pausar.
+- [ ] Tiro/atropelamento do convidado em NPC espelhado afeta o host (o NPC morre para os dois).
+
+**Experimento 3a (rev. 33)**
+- [ ] Tecla **=** no F9 durante a sessão: log `Experimental player ped: CREATE_PLAYER(slot N) -> player M` e `partner X is game player M`, ou a falha.
+- [ ] O boneco do parceiro aparece, segue o parceiro e tem animações de jogador?
+- [ ] Efeitos colaterais: HUD, câmera, radar, missões, o próprio personagem.
+- [ ] Apertar **=** de novo e sair da sessão: volta ao NPC sem travar.
+
+**Fase 2 (revs. 15–25, nunca validadas no jogo)**
+- [ ] Blips dos parceiros (cores/nome), hora/clima iguais, arma na mão do parceiro.
+- [ ] Spawn ao lado do host ao entrar (rua, prédio, carro).
+- [ ] Animações: agachar, pular, nadar, ragdoll, mira (travada e livre).
+- [ ] Fogo Amigo (tecla 9), revive (tecla 0) e respawn ao lado do parceiro com armas.
+- [ ] Estrelas compartilhadas (crime do convidado, fuga, o host zera).
+- [ ] Sirene, buzina, rádio de passageiro e dano visual no carro do parceiro.
+- [ ] Cheat bloqueado (tecla -): vida, procurado, armas, carro e clima restaurados, com aviso amarelo (rev. 34).
+- [ ] Cover do parceiro (rev. 34): ele se abriga e sai do cover igual na tela do outro.
+
+**Polícia e explosões (rev. 37)**
+- [ ] Com estrelas e o convidado longe do host: policiais a pé perto do convidado atiram **nele** (na tela do convidado ele toma dano; na do host, o policial mira a réplica). Log do convidado: `Step: host police fighting us`.
+- [ ] Sem estrelas (fuga/zerou): os policiais param de atacar o convidado.
+- [ ] Granada/molotov/RPG do convidado explode também no host (NPCs do host morrem); do host, explode no convidado. Logs `Step: explosion sent` / `Step: explosion reproduced`.
+- [ ] Carro explodindo no mundo do host aparece explodindo no convidado (tipo 4 correto? fogo/molotov correto?).
+- [ ] Fogo Amigo desligado: a explosão do parceiro não machuca; ligado, machuca.
+- [ ] Nenhuma explosão em dobro ou em loop (eco), mesmo com várias ao mesmo tempo.
+- [ ] Desempenho: sem queda de FPS com a detecção ligada (11 consultas por tick no host).
+
+**Drive-by e portas (rev. 38)**
+- [ ] Drive-by do parceiro (pistola/SMG no carro): na outra tela ele se inclina pela janela e mira para onde está mirando. Sem munição a réplica faz a animação? Nenhuma bala "fantasma" sai da réplica (ninguém toma dano duas vezes).
+- [ ] O dano do drive-by continua valendo: NPCs/carros atingidos pelo atirador e, com Fogo Amigo, o parceiro.
+- [ ] Ao descer do carro após um drive-by, o parceiro mira normalmente a pé (munição devolvida).
+- [ ] Porta aberta pelo motorista (parado com a porta aberta, entrando/saindo) abre/fecha igual na réplica; capô e porta-malas também.
+- [ ] Porta arrancada numa batida cai na réplica; porta só amassada **não** cai (confirma o significado de `IS_CAR_DOOR_DAMAGED`).
+- [ ] Janela/para-brisa quebrado aparece quebrado na réplica (quais índices 0–5 são quais janelas?).
+
+**Faróis e recarga (rev. 39)**
+- [ ] À noite (20h–6h), o carro do parceiro aparece com farol aceso; de dia, apagado (`FORCE_CAR_LIGHTS` 2/0 funcionam?).
+- [ ] Táxi: a luz de "livre" no teto bate com a do motorista.
+- [ ] Recarga automática (esvaziar o pente): a réplica faz a animação de recarga quase junto.
+- [ ] Recarga manual (tecla, pente pela metade): a réplica recarrega logo depois do fim da recarga real (atraso esperado). A réplica recarrega mesmo parada, sem mirar?
+
+**Fase 3 (rev. 35)**
+- [ ] Host inicia uma missão: logs `Host mission running: '<nome>'` nos dois PCs. O nome é o script da missão (ex.: `roman1`) ou outro script?
+- [ ] Linha azul no convidado ("Host em missão") e no host ("Aperte Y para trazer os parceiros"); Y no host leva o convidado para o lado dele.
+- [ ] Cutscene: `Host cutscene started.`; Y nos dois mostra 1/2 → 2/2 e a cutscene **pula**, e a missão segue sem travar (tela preta, script parado?).
+- [ ] `GET_CUTSCENE_TIME` > 0 detecta todas as cutscenes? (cutscenes in-engine com câmera de script talvez não).
+- [ ] Missão concluída ou falhada: volta ao free roam e a linha some.
+- [ ] Launcher novo: pasta `%LOCALAPPDATA%\IV-COOP\save_backups\<data-hora>` criada a cada abertura, com no máximo 5.
+
+**Fase 3 (rev. 36)**
+- [ ] Missão concluída: log `Mission paid $N` no host e `Mission reward from the host: $N` no convidado; o dinheiro do convidado sobe N e a linha azul de recompensa aparece por ~6 s.
+- [ ] Missão falhada: ninguém recebe nada. O valor é o certo quando o host gasta (ex.: compra arma) durante a missão?
+- [ ] Início da missão com o convidado longe: log `Mission started: bringing far partners to the host` e o convidado aparece ao lado do host após a cutscene de abertura.
+- [ ] Cutscene do host: o boneco do convidado **não** aparece na cutscene do host; no convidado, o boneco do host some e o convidado não toma dano. Tudo volta ao normal depois (visível, com colisão, dano normal).
+
+## Próximos passos (desenvolvimento)
+1. **Trazer o resto do netcode do GTA IV:**
+   - ~~velocidade linear e angular dos carros~~ (revs. 31–32);
+   - ~~peds por velocidade~~ descartado (o deslocamento a pé vem da animação);
+   - 3a ~~parceiro como player ped (`CREATE_PLAYER`)~~ (rev. 33, teste pendente acima);
+   - **3b:** repassar os controles do parceiro (`CPad`/`CPlayerInfo`) para o player ped. **Precisa de sessão de depuração com o jogo rodando**; depende do resultado do 3a.
+2. Fase 2, restante:
+   - ~~policiais do host atirando no convidado~~ (rev. 37, a pé; rev. 40, em carros);
+   - ~~explosões~~ (rev. 37; falta o voo do projétil e a animação de arremesso);
+   - ~~drive-by~~ (rev. 38, só visual); ~~portas e para-brisa~~ (rev. 38, carros de parceiros; falta tráfego espelhado e carros parados);
+   - ~~faróis~~ (rev. 39, pelo horário; falta ligar/desligar manual, exige RE); ~~recarga~~ (rev. 39);
+   - barcos e helicópteros (tratamento próprio);
+   - pausa global (`global_pause`) e "missão só falha se todos caírem" (`mission_fail_only_when_all_dead`): regras existem, sem comportamento;
+   - faróis do carro (não há getter de estado);
+   - ~~efeito visual de tiro sem bala real~~ (rev. 40, traçante com dano 0);
+   - ~~cover do parceiro~~ (rev. 34, teste pendente).
+3. ~~Relay P2P/autenticação~~ despriorizado (ver o passo da rev. 34): só faz sentido se o relay sair da LAN do host.
+4. ~~Primeiro commit no git~~ (feito em 2026-12-20). Configurar um remoto (GitHub privado, por exemplo) se o usuário quiser cópia fora do PC.
+5. **Fase 3, próximos passos** (depois de validar as revs. 35–36 no jogo):
+   - checkpoint/marcador de missão: esperar todos no marcador antes de o host começar (`MissionSyncService::AllPlayersInMarker` já existe; falta detectar o marcador);
+   - inimigos e alvos da missão no espelho do mundo (entidades de script do host);
+   - objetivos/legendas do host (`MissionObjectiveSync`/`MissionSubtitleSync`, tipos 67/69): exige localizar o texto exibido (depuração com o jogo rodando);
+   - ~~recompensa ao convidado~~ (rev. 36);
+   - ~~convidado durante a cutscene do host~~ (rev. 36: escondido e protegido; teste pendente).
+6. Seguir o roadmap do `MASTER_PROMPT.md` e do `docs/FEATURE_PARITY_MATRIX.md`.
+
+## Pendências conhecidas
+- **Crash do host ao entrar um parceiro (rev. 25):** provavelmente resolvido (a guarda SEH da rev. 26 e a troca da nativa `0x6C321179` na rev. 27). Neste PC, como convidado, as entradas das revs. 29 e 30 seguiram normalmente; falta confirmar pelo log do lado do host.
+- **Queda da sessão na rev. 30 (2026-12-20 01:03):** o convidado registrou `Lost connection to host` cerca de 3,5 min após entrar. Precisa do `ivcoop.log` do host.
+- **Validação no motor RAGE:** o restauro das armas depende da transição de morte e controle da campanha. A fluidez no carro ainda precisa ser conferida com um passageiro em conexão real.
+- **Cobertura do mundo:** o espelho usa as entidades carregadas e amostradas no GTA IV do host, com orçamento de rede por região. Se o host não tem entidades naquela área, a lista pode ficar vazia. Ainda falta ampliar a cobertura de interiores, IA e entidades de missão e validar o comportamento físico de veículos no jogo.
+- O ENet é compilado com `enet_socket_send` renomeado (patch gerado pelo CMake em `build/.../enet_patched/`) + `src/net/enet_send_hook.c`. Se o ENet for atualizado, confira se o `string(REPLACE)` no `CMakeLists.txt` ainda encontra a função; ele aborta a configuração caso contrário.
+- Builds publicadas **precisam** ser configuradas com `"-DIVCOOP_DEFAULT_RELAY=<IP_PUBLICO>:7788"`. O valor fica no cache do CMake em `build/`; se `build/` for apagado, configure de novo com esse parâmetro.
+- `src/server/relay_main.cpp` (alvo `ivcoop_relay` do CMake) é legado e não é usado; o relay real é `src/server/ivcoop_relay.py`.
+- Segurança: logs antigos do Antigravity em `%USERPROFILE%\.gemini\antigravity` contêm uma senha em texto puro de outra máquina da rede. Foi recomendado ao usuário trocá-la; não reutilize.
+
+## Publicar uma revisão (resumo)
+**Diretriz do usuário (2026-12-20):** ao concluir uma correção ou funcionalidade, publique a revisão no beta do Proxmox se o build e os testes internos passarem. Se algum teste falhar, corrija e repita as verificações antes de ativar o manifesto. Registre a verificação do download e deixe explícitos os testes no jogo que ainda estiverem pendentes.
+
+1. Configure com `cmake --preset win32-release "-DIVCOOP_DEFAULT_RELAY=<IP_PUBLICO>:7788" "-DIVCOOP_RELEASE_VERSION=0.1.<N-1>-phase3-beta" "-DIVCOOP_RELEASE_REVISION=<N>"`, compile em Release e rode os testes. Sem a versão/revisão certas, o `publish_update.py` recusa o `.asi`.
+2. `mkdir dist/proxmox/beta-revision-N` e copie para lá o `latest.json` da revisão N-1 (o script exige revisão maior).
+3. `python tools/publish_update.py prepare --private-key .cache/ivcoop-publisher/signing/release-private.pem --version 0.1.<N-1>-phase3-beta --revision N --out-dir dist/proxmox/beta-revision-N`. Use a mesma versão embutida na etapa 1.
+4. Envie com `scp` ao host e faça `pct push 103` primeiro do `.asi`, depois do `latest.json` como `.latest.next` seguido de `mv -T` (troca atômica) em `/srv/ivcoop-updates/beta/`.
+5. Confira a assinatura e o SHA-256 pela URL pública. Registre a revisão no Histórico abaixo.
+
+---
+
+## Histórico (mais recente primeiro)
+- 2026-12-20 — Claude — IPs, usuário root, caminho pessoal e modelo do roteador trocados por marcadores nos documentos versionados; valores reais em `.cache/ivcoop-publisher/servers.local.md`; commit inicial refeito sem eles — pytest 35/FSD ok (só documentos mudaram) — `HANDOFF.md`, `docs/RELAY.md`.
+- 2026-12-20 — Claude — Primeiro commit no git (estado da rev. 40, 124 arquivos; sem segredos nem binários, conferido) — sem push — repositório inteiro.
+- 2026-12-20 — Claude — `rage_game_bridge.cpp` reconstruído a partir dos transcripts (maioria verbatim; algumas funções reescritas, listadas no "Último passo") + Fase 2: polícia em carros (perseguição, drive-by, descer e atacar; drive-by do policial espelhado no convidado) e traçante do tiro do parceiro. Publicada **rev. 40** (`0.1.39-phase3-beta`). Build/CTest/35 pytest/FSD, assinatura/SHA pela URL pública ok; **não testado no jogo (precisa de teste geral)** — `src/game/rage_game_bridge.*`, `src/game/signatures/native_ids.hpp`, `dist/proxmox/beta-revision-40/`, `dist/proxmox/feed/`.
+- 2026-12-20 — Claude — INCIDENTE: `src/game/rage_game_bridge.cpp` zerado por um script de edição durante a rev. 40 (polícia em carros + efeitos de tiro); nenhuma cópia encontrada; rev. 39 publicada intacta; o usuário escolheu reescrever — `src/game/rage_game_bridge.cpp` (0 bytes), `src/game/rage_game_bridge.hpp`, `src/game/signatures/native_ids.hpp`.
+- 2026-12-20 — Claude — Fase 2: faróis (noite pelo relógio do motorista + luz de táxi; réplica com `FORCE_CAR_LIGHTS`/`SET_TAXI_LIGHTS`) e recarga (pente vazio/pente que cresceu → flag `Reloading`; réplica com `SET_AMMO_IN_CLIP 0`). Protocolo 5 mantido (compatível com a rev. 38). Publicada **rev. 39** (`0.1.38-phase3-beta`). Build/CTest/35 pytest/FSD, assinatura/SHA pela URL pública ok; **não testado no jogo** — `src/common/protocol/messages.*`, `src/features/vehicle_sync/vehicle_sync_service.*`, `src/game/game_bridge.hpp`, `src/game/rage_game_bridge.*`, `src/game/signatures/native_ids.hpp`, `src/client/coop_runtime.cpp`, `tests/cpp/main_tests.cpp`, `dist/proxmox/beta-revision-39/`, `dist/proxmox/feed/`.
+- 2026-12-20 — Claude — Fase 2: drive-by visual (`IS_PED_DOING_DRIVEBY` → flag `DriveBy`; réplica com `TASK_DRIVE_BY` e arma sem munição) e portas/janelas do carro do parceiro (máscaras no `VehicleSnapshot`, `OPEN/SHUT_CAR_DOOR`, `BREAK_CAR_DOOR`, `SMASH_CAR_WINDOW`). Protocolo 5. Publicada **rev. 38** (`0.1.37-phase3-beta`). Build/CTest/35 pytest/FSD, assinatura/SHA pela URL pública ok; **não testado no jogo** — `src/common/types.hpp`, `src/common/protocol/messages.*`, `src/features/vehicle_sync/vehicle_sync_service.*`, `src/game/game_bridge.hpp`, `src/game/rage_game_bridge.*`, `src/game/signatures/native_ids.hpp`, `src/client/coop_runtime.cpp`, `tests/cpp/main_tests.cpp`, `dist/proxmox/beta-revision-38/`, `dist/proxmox/feed/`.
+- 2026-12-20 — Claude — Fase 2: policiais a pé do host atacam o parceiro mais próximo (`TASK_COMBAT` no host e no convidado, alvo no espelho); explosões detectadas por busca binária (`IS_EXPLOSION_IN_SPHERE/AREA`), enviadas e reproduzidas com `ADD_EXPLOSION`, sem eco e com escudo com Fogo Amigo desligado; invencibilidade unificada. Protocolo 4. Publicada **rev. 37** (`0.1.36-phase3-beta`). Build/CTest/35 pytest/FSD, assinatura/SHA pela URL pública ok; **não testado no jogo** — `src/common/types.hpp`, `src/common/protocol/*`, `data/protocol/packets.json`, `src/game/game_bridge.hpp`, `src/game/rage_game_bridge.*`, `src/game/signatures/native_ids.hpp`, `src/client/coop_runtime.*`, `tests/cpp/main_tests.cpp`, `dist/proxmox/beta-revision-37/`, `dist/proxmox/feed/`.
+- 2026-12-20 — Claude — Fase 3: recompensa da missão do host repassada aos convidados (`STORE_SCORE`/`ADD_SCORE`, `MissionRewardSync`), chamada automática dos parceiros no início da missão, parceiros escondidos e convidado invencível durante a cutscene do host. Publicada **rev. 36** (`0.1.35-phase3-beta`). Build/CTest/35 pytest/FSD, assinatura/SHA pela URL pública ok; **não testado no jogo** — `src/common/protocol/messages.*`, `src/game/signatures/native_ids.hpp`, `src/game/game_bridge.hpp`, `src/game/rage_game_bridge.*`, `src/client/coop_runtime.*`, `src/client/dllmain.cpp`, `src/ui/session_menu.*`, `data/locales/*`, `tests/cpp/main_tests.cpp`, `dist/proxmox/beta-revision-36/`, `dist/proxmox/feed/`.
+- 2026-12-20 — Claude — Início da Fase 3: estado de missão/cutscene do host (`GET_MISSION_FLAG`, `GET_CUTSCENE_TIME`, script mais novo), voto para pular cutscene e "venham até mim" na tecla Y, linha de missão no HUD, backup de saves por sessão no launcher (bloqueia o jogo se falhar). Publicada **rev. 35** (`0.1.34-phase3-beta`). Build/CTest/35 pytest/FSD, assinatura/SHA ok; launcher reempacotado (entrega manual); **não testado no jogo** — `src/common/protocol/messages.*`, `src/game/signatures/*`, `src/game/rage_runtime.*`, `src/game/rage_game_bridge.*`, `src/game/game_bridge.hpp`, `src/client/coop_runtime.*`, `src/client/dllmain.cpp`, `src/ui/session_menu.*`, `src/installer/ivcoop_installer.py`, `src/installer/ivcoop_launcher.py`, `data/locales/*`, `tests/`, `dist/proxmox/beta-revision-35/`, `dist/proxmox/ivcoop-launcher.zip`.
+- 2026-12-20 — Claude — Testes pendentes consolidados; desfazer completo de cheats (armas, carro gerado, clima); cover do parceiro (assinatura confirmada no handler); relay P2P analisado e despriorizado. Publicada **rev. 34** (`0.1.33-phase2-beta`). Build/CTest/33 pytest/FSD, 174 nativas conferidas, assinatura/SHA ok; **não testado no jogo** — `src/game/rage_game_bridge.*`, `src/game/signatures/native_ids.hpp`, `HANDOFF.md`, `dist/proxmox/beta-revision-34/`.
+- 2026-12-20 — Claude — Experimento 3a: parceiros como player peds via `CREATE_PLAYER` (opção local, tecla = no F9, padrão desligado; esconde e reusa porque não há como apagar um player). Publicada **rev. 33** (`0.1.32-phase2-beta`). Build/CTest/33 pytest/FSD, assinatura/SHA ok; **não testado no jogo** — `src/game/rage_game_bridge.*`, `src/game/game_bridge.hpp`, `src/game/signatures/native_ids.hpp`, `src/client/coop_runtime.*`, `src/client/dllmain.cpp`, `src/ui/session_menu.*`, `src/ui/overlay_manager.hpp`, `data/locales/*`, `tests/cpp/main_tests.cpp`, `dist/proxmox/beta-revision-33/`.
+- 2026-12-20 — Claude — `CPhysical::SetTurnSpeed` identificado (`0xB26060`, via `SET_OBJECT_INITIAL_ROTATION_VELOCITY`) e derivado em tempo de execução; rotação dos carros réplica por velocidade angular; pesquisa de `CREATE_PLAYER`/`CPad` para animações como no online. Publicada **rev. 32** (`0.1.31-phase2-beta`). Build/CTest/33 pytest/FSD, replay offline do resolvedor, assinatura/SHA ok; **não testado no jogo** — `src/game/signatures/*`, `src/game/rage_runtime.*`, `src/game/replica_motion.hpp`, `src/game/rage_game_bridge.cpp`, `tests/cpp/main_tests.cpp`, `dist/proxmox/beta-revision-32/`, `dist/proxmox/feed/`.
+- 2026-12-20 — Claude — Engenharia reversa de `CPhysical::SetMoveSpeed` e dos pools no CE 1.2.0.59 (derivação em tempo de execução pelos handlers de nativas); carros réplica com blending de física no estilo do online do GTA IV; diagnóstico do espelho de NPCs. Publicada **rev. 31** (`0.1.30-phase2-beta`). Build/CTest/33 pytest/FSD, assinatura/SHA e replay offline do resolvedor contra o exe ok; **não testado no jogo** — `src/game/signatures/ce_1_2_0_59.*`, `src/game/rage_runtime.*`, `src/game/replica_motion.hpp`, `src/game/rage_game_bridge.*`, `src/game/game_bridge.hpp`, `src/client/coop_runtime.*`, `tests/cpp/main_tests.cpp`, `dist/proxmox/beta-revision-31/`, `dist/proxmox/feed/`.
+- 2026-12-20 — Claude — Validado o HANDOFF contra feed, artefatos, cache do CMake, plugin instalado, serviços do CT103 e logs do jogo. Build reproduz o SHA da rev. 30; CTest/33 pytest/FSD ok. Corrigidas as pendências desatualizadas e registrada a queda da sessão da rev. 30 — `HANDOFF.md`.
+- 2026-12-20 — Codex — Publicada a rev. 30 com autoridade do host sobre a lista de entidades e correção física de veículos. Build Win32, CTest, 33 pytest, FSD, teste com dois convidados simulados no relay público e atualização 29 → 30 via HTTPS verificados. Teste visual no GTA IV pendente — `src/common/`, `src/net/`, `src/client/`, `src/features/`, `src/game/`, `tests/cpp/`, `dist/proxmox/beta-revision-30/`, `HANDOFF.md`.
+- 2026-12-20 — Codex — Implementada a câmera de salto compartilhada e publicada a rev. 29 no beta do CT103 após build Win32, CTest, 33 pytest e FSD. Atualização 28 → 29, assinatura e SHA-256 verificados via HTTPS em ambiente isolado. Publicação após testes registrada como diretriz permanente. GTA IV pelo relay pendente — `src/common/`, `src/game/`, `src/client/`, `src/features/player_sync/`, `src/net/`, `tests/cpp/`, `dist/proxmox/beta-revision-29/`, `HANDOFF.md`.
+- 2026-12-20 — Codex — Protegida a entrada em carros espelhados, adicionadas detecção de mira livre e tarefa de andar mirando, e preservadas as entidades em pausa com amostragem de tráfego ampliada — candidata local rev. 29, build Win32/CTest/33 pytest/FSD passaram, GTA IV pelo relay pendente — `src/game/`, `src/client/`, `src/features/`, `src/net/`, `tests/cpp/`, `HANDOFF.md`.
+- 2026-12-20 — Codex — Publicada a rev. 28 no beta do CT103 e atualizado o espelho local — build Win32, CTest, 33 pytest, FSD, assinatura e SHA-256 via HTTPS verificados. Atualização 27 → 28 e nova consulta verificadas em pasta isolada. GTA IV pelo relay pendente — `dist/proxmox/beta-revision-28/`, `dist/proxmox/feed/`, `HANDOFF.md`.
+- 2026-12-20 — Codex — A rev. 28 passou a manter a mesma identidade de tráfego no host e convidados ao roubar, conduzir e devolver o carro. O espelho passou a usar os dados disponíveis por área — build Win32/CTest/33 pytest/FSD passaram; GTA IV pendente — candidata local rev. 28, `src/common/`, `src/client/`, `src/game/`, `src/features/world_sync/`, `tests/cpp/`.
+- 2026-12-20 — Codex — Investigados os trancos a pé/de carro e o veículo que desaparecia ao ser roubado pelo convidado. Ajustados o envio de poses, as tarefas de corrida, a correção de velocidade e a transferência local do veículo ambiente — candidata local rev. 28, build Win32/CTest/33 pytest/FSD passaram; teste no GTA IV pendente — `src/game/`, `src/features/player_sync/`, `tests/cpp/`, `HANDOFF.md`.
+- 2026-12-19 — Codex — Revisado o fluxo do host para convidados na rev. 27, incluindo movimento, veículos, NPCs, ambiente e papel do relay — leitura de código e documentação, sem execução do GTA IV — `HANDOFF.md`.
+- 2026-12-19 — Codex — Publicada a rev. 27 no beta do CT103 e atualizado o espelho local — build Win32, CTest, 33 pytest, FSD, assinatura e SHA-256 via HTTPS verificados. Atualização 26 → 27 e nova consulta verificadas em pasta isolada. Testes no GTA IV pendentes — `dist/proxmox/beta-revision-27/`, `dist/proxmox/feed/`, `HANDOFF.md`.
+- 2026-12-19 — Codex — Substituída a nativa que falhava no respawn, corrigida a ativação e divisão em lotes do espelho de NPCs, suavizadas as correções de veículos e evitadas cópias de buffers por frame — build Win32, CTest, 33 pytest e FSD ok; execução no GTA IV pendente — `src/game/`, `src/client/`, `src/features/`, `tests/cpp/`, candidata local rev. 27, feed permanece na rev. 26.
+- 2026-12-19 — Codex — Conferidos o relay, a rev. 26 ativa e a rev. 12 arquivada. Espelho local atualizado e README alinhado ao relay. Log existente da rev. 26 registra spawn via relay, falha isolada em `0x6C321179` e continuidade do host — CTest/33 pytest/FSD, assinatura/SHA-256 e serviço UDP verificados. Sem nova publicação ou teste no GTA IV por este agente — `HANDOFF.md`, `README.md`, `dist/proxmox/feed/`.
+- 2026-12-19 — Claude — Diagnóstico do crash do host ao entrar um parceiro:
+  - Código: guarda SEH em `rage_runtime.cpp`, reinstalação e reentrada do filtro de crash em `dllmain.cpp`, marcos `TraceOnce` em `coop_runtime.*`.
+  - Publicada **rev. 26** (`0.1.25-phase2-beta`).
+  - Verificação: build/ctest/pytest/FSD ok; **não testado no jogo**.
+- 2026-12-19 — usuário — Teste no jogo (rev. 25): o host crasha quando o parceiro entra. O log para em `Sent spawn point…` e não houve crash log.
+- 2026-12-19 — Claude — Fase 2: dano dos clientes nos NPCs espelhados, ragdoll, política de cheats:
+  - Código: `messages.*` (`WorldDamageMsg`, `CheatNoticeMsg`), `packet_types.hpp`, `game_bridge.hpp`, `rage_game_bridge.*`, `coop_runtime.*`, menu (tecla -, faixa de aviso), locales, `TestWorldDamageAndCheats`.
+  - Também: entrada no carro do parceiro com F pela porta livre mais próxima (sem roubar o motorista).
+  - Publicada **rev. 25** (`0.1.24-phase2-beta`).
+  - Verificação: build/ctest/pytest/FSD ok; **não testado no jogo**.
+- 2026-12-19 — Claude — Versão do mod visível no jogo:
+  - Código: cabeçalho do F9 + faixa de carregamento (`session_menu.*`, `dllmain.cpp`, locales); `IVCOOP_RELEASE_VERSION`/`IVCOOP_RELEASE_REVISION` (`CMakeLists.txt`); trava de marcador no `tools/publish_update.py` + teste em `tests/test_launcher.py`.
+  - Publicada **rev. 24** (`0.1.23-phase2-beta`).
+  - Verificação: build/ctest/pytest/FSD ok; **não verificado no jogo**.
+- 2026-12-19 — Claude — Espelho do tráfego/pedestres/polícia do host (v1):
+  - Código: `WorldEntityBatchMsg` (`messages.*`); slice `features/world_sync` (`WorldSyncService`); bridge (`CollectWorldEntities`/`SetWorldMirror`/`ApplyWorldEntity`/`RemoveWorldEntity`, `DriveReplicaCar`); runtime (`TickWorldMirror`); `TestHostWorldMirror`.
+  - Publicada **rev. 23** (`0.1.22-phase2-beta`).
+  - Verificação: build/ctest/pytest/FSD ok; **não testado no jogo**.
+- 2026-12-19 — Claude — Extras do carro, procurado compartilhado, mira do parceiro:
+  - Código: `messages.*` (`WantedLevelMsg`), `game_bridge.hpp`, `rage_game_bridge.*`, `coop_runtime.*`, testes.
+  - Publicada **rev. 22** (`0.1.21-phase2-beta`).
+  - Verificação: build/ctest/pytest/FSD ok; **não testado no jogo**.
+- 2026-12-19 — Claude — Revive:
+  - Código: `game_bridge.hpp`, `rage_game_bridge.*`, `coop_runtime.*`, menu F9 tecla 0 (`session_menu.*`, `dllmain.cpp`); 5 nativas novas (100 no total); `TestRevive`.
+  - Publicada **rev. 21** (`0.1.20-phase2-beta`).
+  - Verificação: build/ctest/pytest/FSD ok; **não testado no jogo**.
+- 2026-12-19 — Claude — Suavidade da rede:
+  - Código: `RemoteClock` (`snapshot_buffer.*`) usado em `player_sync_service.*` e `vehicle_sync_service.*`; 20 Hz → ~30 Hz (`types.hpp`); `TestRemoteClock`.
+  - Publicada **rev. 20** (`0.1.19-phase2-beta`).
+  - Verificação: build/ctest/pytest/FSD ok; **não testado no jogo**.
+- 2026-12-19 — Claude — Fase 2, bloco 2A:
+  - Código: Fogo Amigo + dano entre jogadores + vida/colete; `PlayerDamageEventMsg` (`messages.*`); bridge (`SetFriendlyFire`/`TakeDamageDealtTo`/`ApplyDamageToLocalPlayer`); runtime (`ToggleFriendlyFire`, roteamento validado); menu F9 tecla 9 + vida na lista (`session_menu.*`, `overlay_manager.hpp`, `dllmain.cpp`, locales `menu.state_on/off`, `menu.health`); 8 nativas novas (95 no total); `TestFriendlyFire`.
+  - Publicada **rev. 19** (`0.1.18-phase2-beta`).
+  - Verificação: build/ctest/pytest/FSD ok; **não testado no jogo**.
+- 2026-12-19 — Claude — Fase 1 concluída:
+  - Código: animações básicas, entrada/saída animada, carro remoto suave (`rage_game_bridge.*`); crash logger (`dllmain.cpp`, `log.*`); 10 nativas novas conferidas no catálogo (87 no total); teste do ring buffer do log.
+  - Publicada **rev. 18** (`0.1.17-phase2-beta`).
+  - Verificação: build/ctest/pytest/FSD ok; **não testado no jogo**.
+- 2026-12-19 — Claude — Corrigido "não vejo o carro do parceiro / animação travada":
+  - Código: sync de qualquer veículo por hash (`episode_guard.*`, `rage_game_bridge.*`, `coop_runtime.cpp`); `UpdateRemotePed` reescrito (snap por divergência, heading só parado, tarefa de andar menos reemitida); testes em `tests/cpp/main_tests.cpp`.
+  - Publicada **rev. 17** (`0.1.16-phase2-beta`).
+  - Verificação: ctest/pytest/FSD ok; **não testado no jogo**.
+- 2026-12-19 — usuário — Teste no jogo (rev. 16): problemas de sincronização, carro do parceiro invisível, animações travadas.
+- 2026-12-19 — Claude — Spawn do parceiro ao lado do host ao entrar:
+  - Código: `SpawnPointMsg`/`PlayerSpawnPoint` (`messages.*`, `packet_types.hpp`); bridge (`ReadSpawnPointNearLocalPlayer`/`TeleportLocalPlayer` em `game_bridge.hpp`, `rage_game_bridge.*`); runtime (`coop_runtime.*`); teste em `tests/cpp/main_tests.cpp`; 13 nativas novas conferidas no catálogo (77 no total).
+  - Publicada **rev. 16** (`0.1.15-phase2-beta`).
+  - Verificação: ctest/pytest/FSD ok; **não testado no jogo**.
+- 2026-12-19 — Claude — Fase 2, bloco 1:
+  - Código: `WorldEnvironmentMsg` (`messages.*`); bridge (`game_bridge.hpp`, `rage_game_bridge.*`: blips, armas, hora/clima); runtime (`coop_runtime.*`); `EpisodeGuard::IsWeaponAllowed` gerado dos manifests (`CMakeLists.txt`, `episode_guard.*`); `data/episodes/tlad.json` ganhou `WEAPON_EPISODIC_7/8` (Auto 9mm, Pipe Bomb); 15 nativas novas conferidas no catálogo.
+  - Publicada **rev. 15** (`0.1.14-phase2-beta`).
+  - Verificação: ctest/pytest/FSD ok, e2e do relay ok; **não testado no jogo**.
+- 2026-12-19 — usuário — **Teste no jogo: 2º jogador conectou via relay (rev. 14).**
+- 2026-12-19 — Claude — Relay refeito para **porta única UDP 7788** (protocolo v2: REGISTER/JOIN/DATA/UNREGISTER), porque o roteador do host não aceita faixas. No host, clientes viram peers ENet virtuais `240.0.<cid>:1` via `ENetHost::intercept` + gancho em `enet_socket_send` (`src/net/enet_send_hook.*`, patch no `CMakeLists.txt`). O cliente envia JOIN no `Transport::Connect`. Relay v2 implantado no CT103; publicada **rev. 14** (`0.1.13-phase1-beta`) — pytest 32 ok (e2e host + 2 amigos), ctest/FSD ok, e2e contra o CT103 via LAN e via IP público ok, assinatura/SHA ok; **não testado com amigo externo nem no jogo** — `src/server/ivcoop_relay.py`, `src/net/transport.*`, `tests/test_relay.py`, `tests/cpp/main_tests.cpp`, `docs/RELAY.md`, `deploy/proxmox/ivcoop-relay.service`, `dist/proxmox/beta-revision-14/`.
+- 2026-12-19 — Claude — Relay UDP estilo TURN: servidor `src/server/ivcoop_relay.py` + `deploy/proxmox/ivcoop-relay.service` (ativo no CT103), host via `ENetHost::intercept` em `src/net/transport.*`, invite/menu/locales em `coop_runtime.*`, `session_service.*`, `dllmain.cpp`, `session_menu.cpp`, `overlay_manager.hpp`, `data/locales/*`; flag CMake `IVCOOP_DEFAULT_RELAY`; docs `docs/RELAY.md`. Publicada **rev. 13** (`0.1.12-phase1-beta`) — pytest 32 ok (incl. e2e local), ctest/FSD ok, e2e contra o CT103 pela LAN ok, assinatura/SHA da rev. 13 ok pela URL pública; **não testado pela internet (portas ainda não redirecionadas) nem no jogo** — `dist/proxmox/beta-revision-13/`.
+- 2026-12-19 — Claude — Analisadas opções para conectar sem abrir portas (relay, hole punching, UPnP, VPN); recomendado relay estilo TURN no Proxmox — só análise, nenhum código — `HANDOFF.md`.
+- 2026-12-19 — Claude — Criado `HANDOFF.md` + regra de atualização obrigatória em `AGENTS.md` e na skill — revisão de texto apenas — `HANDOFF.md`, `AGENTS.md`, `.agents/skills/gtaiv-coop-dev/SKILL.md`.
+- 2026-12-19 — Claude — Publicada **rev. 12** (`0.1.11-phase1-beta`) no CT103 — assinatura e SHA verificados pela URL pública; **não testada no jogo** — `dist/proxmox/beta-revision-12/`.
+- 2026-12-19 — Claude — Adicionado log de diagnóstico `ivcoop.log` (pasta do GTA IV ou `%LOCALAPPDATA%\IV-COOP`; mantém `ivcoop.previous.log`) com o motivo detalhado das falhas de conexão (timeout sem UDP vs. sem handshake, rejeição com versões, bind de porta, convite inválido), interfaces/IP anunciado e falhas de hook — build Win32 sem warnings, ctest/FSD/pytest ok — `src/common/logging/log.*`, `src/client/dllmain.cpp`, `src/client/coop_runtime.cpp`, `src/net/transport.cpp`, `src/game/rage_runtime.cpp`, `tests/cpp/main_tests.cpp`, `CMakeLists.txt`.
+- 2026-12-19 (antes) — agentes anteriores (Antigravity/Gemini, sem registro detalhado) — Fase 1 de sessão/sync de jogador e veículos, instalador/launcher/auto-update, feed no Proxmox; **revisões 1 a 11** publicadas (última: rev. 11 `0.1.10-phase1-beta`) — ver `dist/proxmox/beta-revision-*`.

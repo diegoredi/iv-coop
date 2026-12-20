@@ -1,0 +1,2 @@
+cryptography>=46.0,<52
+pefile>=2024.8.26

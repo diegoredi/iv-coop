@@ -1,0 +1,276 @@
+#pragma once
+
+#include "game/episode_guard.hpp"
+#include "game/game_bridge.hpp"
+
+#include <array>
+#include <climits>
+#include <cstdint>
+#include <string>
+#include <optional>
+#include <unordered_map>
+#include <vector>
+
+namespace ivcoop::game {
+
+class RageGameBridge final : public IGameBridge {
+public:
+    RageGameBridge();
+    bool Refresh();
+    bool IsRespawning() const noexcept;
+    bool BoardNearbyTaxi();
+    common::Episode GetCurrentEpisode() const noexcept override { return episode_guard_.ActiveEpisode(); }
+    std::string GetExecutableVersion() const override { return version_; }
+    bool ReadLocalPlayerSnapshot(common::protocol::PlayerSnapshotMsg& out) const override;
+    std::optional<int8_t> ReadLocalVehicle(common::PlayerId id, common::protocol::VehicleSnapshotMsg& out) override;
+    void LeaveLocalVehicleSeat(common::EntityNetId vehicle, int8_t seat) override;
+    bool BindWorldVehicle(common::EntityNetId vehicle, const std::string& model, int8_t seat,
+                          const common::Vec3* host_claim_position) override;
+
+    bool SpawnRemotePed(common::PlayerId id, const std::string& model, const common::Vec3& pos, float heading) override;
+    void UpdateRemotePed(common::PlayerId id, const common::Vec3& pos, const common::Vec3& speed,
+                         float heading, float pitch, uint16_t flags) override;
+    void DespawnRemotePed(common::PlayerId id) override;
+    bool HasRemotePed(common::PlayerId id) const override;
+    void ApplyRemoteVehicle(common::EntityNetId id, const std::string& model, const common::Vec3& pos,
+                            const common::Quat& rot, const common::Vec3& speed, bool airborne) override;
+    void SetPedVehicleSeat(common::PlayerId id, common::EntityNetId vehicle, int8_t seat,
+                           common::protocol::VehicleOccupancyAction action) override;
+    void ForgetVehicle(common::EntityNetId id) override;
+    void ResetSession() override;
+    void SetRemotePedIdentity(common::PlayerId id, const std::string& name, common::PlayerId color_slot) override;
+    void SetRemotePedWeapon(common::PlayerId id, uint32_t weapon_id) override;
+    bool ReadEnvironment(common::protocol::WorldEnvironmentMsg& out) const override;
+    void ApplyEnvironment(const common::protocol::WorldEnvironmentMsg& env) override;
+    void ReleaseEnvironment() override;
+    bool ReadSpawnPointNearLocalPlayer(common::protocol::SpawnPointMsg& out) const override;
+    void SetFriendlyFire(bool enabled) override;
+    uint32_t TakeDamageDealtTo(common::PlayerId id, uint32_t& weapon_id) override;
+    void ApplyDamageToLocalPlayer(uint32_t amount) override;
+    void ApplyRemoteVehicleState(common::EntityNetId id, float engine_health, float body_health,
+                                 bool siren_on, bool horn_on, uint8_t radio_station) override;
+    void ApplyRemoteVehicleBodywork(common::EntityNetId id, uint8_t doors_open, uint8_t doors_damaged,
+                                    uint8_t windows_broken) override;
+    void ApplyRemoteVehicleLights(common::EntityNetId id, uint8_t lights) override;
+    bool ReserveLocalVehicleEntry(bool entering = false);
+    bool IsWorldSimulationPaused() const override;
+    bool IsLocalVehicleJumpCinematic() const override;
+    void SetSharedVehicleCinematic(common::EntityNetId vehicle) override;
+    std::optional<uint8_t> ReadWantedLevel() const override;
+    void ApplyWantedLevel(uint8_t level) override;
+    std::vector<common::protocol::WorldEntityState> CollectWorldEntities(const std::vector<common::Vec3>& focus) override;
+    void SetWorldMirror(bool enabled) override;
+    void ApplyWorldEntity(const common::protocol::WorldEntityState& state) override;
+    void RemoveWorldEntity(uint16_t id) override;
+    std::pair<size_t, size_t> CountMirroredEntities() const override;
+    std::vector<std::pair<uint16_t, uint32_t>> TakeWorldDamageDealt() override;
+    void ApplyWorldDamage(uint16_t entity_id, uint32_t amount) override;
+    std::optional<uint8_t> TakeCheatUsed() override;
+    void UndoCheat() override;
+    bool EnterNearestPartnerCarAsPassenger() override;
+    void SetExperimentalPlayerPeds(bool enabled, common::PlayerId local_player_id) override;
+    bool ExperimentalPlayerPeds() const override { return player_peds_; }
+    MissionStatus ReadMissionStatus() override;
+    bool SkipCutscene() override;
+    std::optional<int32_t> ReadLocalMoney() const override;
+    void AddLocalMoney(int32_t amount) override;
+    void SetPartnerHidden(common::PlayerId id, bool hidden) override;
+    void SetCutsceneProtection(bool enabled) override;
+    void DirectPoliceAtPartners(bool wanted) override;
+    std::optional<DetectedExplosion> DetectExplosion(const std::vector<common::Vec3>& focus, bool only_own) override;
+    void ReplayExplosion(uint8_t type, const common::Vec3& position, bool shield_local) override;
+    bool IsLocalPlayerDown() const override;
+    TeleportResult ReviveLocalPlayer(const std::optional<common::Vec3>& near, float heading_rad) override;
+    void EnableRespawnInventory() override { respawn_inventory_enabled_ = true; }
+    void SetRespawnFallback(const std::optional<common::Vec3>& near, float heading_rad) override;
+    TeleportResult TeleportLocalPlayer(const common::protocol::SpawnPointMsg& spawn) override;
+
+private:
+    struct RemotePed {
+        int32_t handle = 0;
+        uint32_t last_task_ms = 0;
+        bool moving = false;
+        common::Vec3 last_target{};
+        int32_t gait = 0;
+        bool jumping = false;
+        bool crouching = false;
+        uint32_t last_duck_ms = 0;
+        uint32_t entering_since_ms = 0; // animated TASK_ENTER_CAR_* in progress
+        int8_t damage_mode = -1;        // -1 unknown, 0 invincible, 1 takes hits (friendly fire)
+        bool aiming = false;
+        bool ragdoll = false;
+        bool in_cover = false;
+        int32_t player_index = -1;  // game player that owns the ped (CREATE_PLAYER experiment), -1 = NPC
+        uint32_t last_aim_ms = 0;
+        common::Vec3 last_aim_target{};
+        uint32_t blip = 0;
+        int32_t blip_slot = -1;
+        std::string blip_name;
+        uint32_t weapon = UINT32_MAX; // unknown until the first SetRemotePedWeapon()
+        uint32_t wanted_weapon = 0;   // last weapon the partner reported (kept while seated, for drive-bys)
+        bool driveby = false;         // TASK_DRIVE_BY running on the seated replica
+        bool reloading = false;
+        uint32_t last_tracer_ms = 0;  // last visual shot (FIRE_SINGLE_BULLET without damage)
+        uint32_t emptied_weapon = 0;  // weapon left without ammo by the drive-by, refilled on foot
+        uint32_t last_driveby_ms = 0;
+        common::Vec3 last_driveby_target{};
+    };
+
+    struct Vehicle {
+        int32_t handle = 0;
+        bool replica = false;
+        int8_t siren = -1;        // last applied siren state (-1 unknown)
+        uint32_t last_horn_ms = 0;
+        int16_t radio = -1;       // last radio station applied for a local passenger
+        bool host_world_vehicle = false;
+        bool release_host_vehicle = false;
+        int16_t doors_open = -1;      // last applied bodywork masks (-1 unknown)
+        int16_t lights = -1;          // last applied VehicleLight bits (-1 unknown)
+        uint8_t doors_damaged = 0;
+        uint8_t windows_broken = 0;
+        uint32_t next_door_check_ms = 0;
+    };
+
+    struct RemoteSeat {
+        common::EntityNetId vehicle = 0;
+        int8_t seat = -1;
+    };
+
+    void ApplySeat(common::PlayerId id);
+    void UpdateRemoteDriveBy(RemotePed& ped, float heading, float pitch, uint16_t flags);
+    void ReadLocalBodywork(int32_t car, common::protocol::VehicleSnapshotMsg& out);
+    bool IsLocalReloading(uint32_t weapon) const;
+    void ShowRemoteShot(RemotePed& ped, const common::Vec3& from, float heading, float pitch);
+    mutable uint32_t last_shot_ms_ = 0;
+    mutable uint32_t reload_weapon_ = 0;
+    mutable uint32_t reload_clip_ = 0;
+    mutable uint32_t reload_until_ms_ = 0;
+    void ReleaseVehicle(common::EntityNetId id, bool return_to_traffic);
+    void CollectRetiredVehicles();
+    void UpdateRespawnInventory(common::Episode episode);
+
+    const std::string version_;
+    EpisodeGuard episode_guard_;
+    int32_t local_ped_ = 0;
+    int32_t local_car_ = 0;
+    int32_t cinematic_car_ = 0;
+    int32_t local_entry_car_ = 0;
+    bool local_entering_car_ = false;
+    std::optional<uint32_t> last_vehicle_entry_ms_;
+    common::EntityNetId next_vehicle_id_ = 0;
+    std::array<RemotePed, common::kMaxPlayers> remote_peds_{};
+    std::array<RemoteSeat, common::kMaxPlayers> remote_seats_{};
+    std::unordered_map<common::EntityNetId, Vehicle> vehicles_;
+    std::vector<int32_t> retired_vehicles_;
+    bool environment_forced_ = false;
+    bool friendly_fire_ = false;
+    bool mission_was_active_ = false;
+    std::string mission_script_;
+    std::array<bool, common::kMaxPlayers> partner_hidden_{};
+    bool cutscene_protection_ = false;
+    void ApplyPartnerVisibility(common::PlayerId id);
+    // Player invincibility has several owners (revive, cutscene, explosion shield): one place applies it.
+    bool invincible_applied_ = false;
+    uint32_t explosion_shield_until_ms_ = 0;
+    void RefreshInvincibility();
+    // Host police directed at partners: cop ped -> partner it fights.
+    enum class PoliceMode : uint8_t { Combat, Chase, DriveBy, LeaveCar };
+    struct PoliceTarget {
+        common::PlayerId player = 0;
+        uint32_t tasked_ms = 0;
+        PoliceMode mode = PoliceMode::Combat;
+    };
+    std::unordered_map<int32_t, PoliceTarget> police_targets_;
+    uint32_t next_police_ms_ = 0;
+    std::vector<uint32_t> cop_models_;
+    bool IsCop(int32_t ped);
+    void ReleasePoliceTarget(int32_t ped);
+    // Explosions: recent ones (detected or reproduced) so none is sent twice or echoed back.
+    struct RecentExplosion {
+        common::Vec3 position{};
+        uint32_t ms = 0;
+    };
+    std::vector<RecentExplosion> recent_explosions_;
+    uint32_t explosive_ammo_ = 0;
+    uint32_t last_explosive_use_ms_ = 0;
+    uint32_t next_ammo_check_ms_ = 0;
+    size_t explosion_focus_ = 0;
+    uint32_t replay_window_ms_ = 0;
+    int replays_in_window_ = 0;
+    bool IsRecentExplosion(const common::Vec3& position) const;
+    // CREATE_PLAYER experiment: game players cannot be deleted (DELETE_PLAYER removes the LOCAL
+    // player), so they are hidden when a partner leaves and reused for that partner id.
+    bool player_peds_ = false;
+    common::PlayerId player_peds_local_id_ = 0;
+    std::array<int32_t, common::kMaxPlayers> created_players_{-1, -1, -1, -1};
+    std::array<int32_t, common::kMaxPlayers> hidden_player_peds_{};
+    bool SpawnPartnerAsPlayer(common::PlayerId id, uint32_t model_hash, const common::Vec3& pos);
+    int32_t player_index_ = -1;
+    int revive_stage_ = 0;
+    uint32_t revive_started_ms_ = 0;
+    bool respawn_fallback_active_ = false;
+    bool respawn_inventory_enabled_ = false;
+    uint32_t game_time_ms_ = 0;
+    // Driver-side bodywork cache (ReadLocalBodywork).
+    int32_t bodywork_car_ = 0;
+    uint32_t bodywork_read_ms_ = 0;
+    uint8_t bodywork_open_ = 0;
+    uint8_t bodywork_damaged_ = 0;
+    uint8_t bodywork_broken_ = 0;
+    float frame_seconds_ = 1.0f / 60.0f;
+    struct RespawnWeapon { uint32_t slot; uint32_t weapon; uint32_t ammo; };
+    std::vector<RespawnWeapon> respawn_weapons_;
+    common::Episode inventory_episode_ = common::Episode::Unknown;
+    std::optional<uint32_t> respawn_death_ms_;
+    std::optional<uint32_t> respawn_ready_ms_;
+    uint32_t inventory_capture_ms_ = 0;
+
+    // Host world mirror -------------------------------------------------------------------
+    // Host: ambient entities discovered around the players (handle -> world id).
+    std::unordered_map<int32_t, uint16_t> world_cars_;
+    std::unordered_map<int32_t, uint16_t> world_peds_;
+    uint16_t next_world_id_ = 0;
+    uint32_t world_probe_phase_ = 0;
+    bool IsPlayerOwnedCar(int32_t car) const;
+    bool IsPlayerPed(int32_t ped) const;
+    void TrackWorldCar(int32_t car);
+    void TrackWorldPed(int32_t ped);
+    // Client: puppets of the host's entities.
+    struct MirrorEntity {
+        int32_t handle = 0;
+        common::protocol::WorldEntityKind kind = common::protocol::WorldEntityKind::Ped;
+        uint32_t model = 0;
+        bool dead = false;
+        bool moving = false;
+        uint32_t last_task_ms = 0;
+        common::Vec3 last_target{};
+        int8_t siren = -1;
+        uint32_t car_health = 1000; // puppet car baseline (damage measured against it)
+        bool pending_removal = false;
+        std::optional<uint32_t> removal_started_ms;
+        uint32_t weapon = 0;        // peds: weapon given to match the host
+        bool attacking = false;     // peds: fighting the local player (host police)
+        uint32_t attack_task_ms = 0;
+    };
+    std::unordered_map<uint16_t, MirrorEntity> mirror_;
+    bool mirror_on_ = false;
+    bool local_population_cleared_ = false;
+    bool IsLocalEnteringCar(int32_t car) const;
+    void DeleteMirrorEntity(MirrorEntity& entity);
+    // Cheat policy: last values known to be cheat-free, restored after a blocked cheat.
+    std::array<uint32_t, 16> cheat_reported_ms_{};
+    uint32_t safe_health_ = 200;
+    uint8_t safe_wanted_ = 0;
+    uint32_t next_safe_record_ms_ = 0;
+    std::vector<RespawnWeapon> safe_weapons_;  // weapon slots + ammo before any cheat
+    uint32_t safe_current_weapon_ = 0;
+    uint32_t safe_weather_ = UINT32_MAX;
+    int32_t safe_closest_car_ = 0;            // so a car spawned by a cheat can be recognised
+    bool safe_state_recorded_ = false;        // nothing to restore before the first record
+    void RecordCheatFreeState();
+    void ApplyDamageMode(RemotePed& ped);
+    int teleport_stage_ = 0;
+    uint32_t teleport_started_ms_ = 0;
+};
+
+} // namespace ivcoop::game

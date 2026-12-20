@@ -1,0 +1,2266 @@
+#include "client/coop_runtime.hpp"
+#include "common/logging/log.hpp"
+#include "common/protocol/invite_code.hpp"
+#include "common/protocol/messages.hpp"
+#include "common/protocol/serializer.hpp"
+#include "features/player_sync/player_sync_service.hpp"
+#include "features/session/session_service.hpp"
+#include "features/vehicle_sync/vehicle_sync_service.hpp"
+#include "game/episode_guard.hpp"
+#include "game/replica_motion.hpp"
+#include "game/game_bridge.hpp"
+#include "game/main_thread_queue.hpp"
+#include "net/lan_discovery.hpp"
+#include "net/snapshot_buffer.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+void CheckImpl(bool cond, const char* expr, int line) {
+    if (!cond) {
+        std::cerr << "[FAIL] line " << line << ": " << expr << "\n";
+        ++g_failures;
+    }
+}
+
+#define CHECK(expr) CheckImpl(static_cast<bool>(expr), #expr, __LINE__)
+
+bool Near(float a, float b, float eps = 1e-4f) {
+    return std::fabs(a - b) <= eps;
+}
+
+class FakeGameBridge final : public ivcoop::game::IGameBridge {
+public:
+    explicit FakeGameBridge(ivcoop::common::Episode ep, std::string version = "1.2.0.59")
+        : episode_(ep), version_(std::move(version)) {}
+
+    ivcoop::common::Episode GetCurrentEpisode() const noexcept override { return episode_; }
+    std::string GetExecutableVersion() const override { return version_; }
+
+    bool ReadLocalPlayerSnapshot(ivcoop::common::protocol::PlayerSnapshotMsg& out) const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!has_local_snap_) return false;
+        out = local_snap_;
+        return true;
+    }
+
+    void SetLocalSnapshot(const ivcoop::common::protocol::PlayerSnapshotMsg& snap) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        local_snap_ = snap;
+        has_local_snap_ = true;
+    }
+
+    bool SpawnRemotePed(ivcoop::common::PlayerId id, const std::string&, const ivcoop::common::Vec3&, float) override {
+        spawned_count_.fetch_add(1);
+        last_spawned_id_.store(id);
+        return true;
+    }
+
+    void UpdateRemotePed(ivcoop::common::PlayerId id, const ivcoop::common::Vec3& pos, const ivcoop::common::Vec3&,
+                         float, float pitch, uint16_t flags) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        last_remote_pos_ = pos;
+        namespace Anim = ivcoop::common::protocol::PlayerAnimFlag;
+        aim[id] = {(flags & (Anim::Aiming | Anim::Shooting)) != 0, pitch};
+        last_flags[id] = flags;
+        update_count_.fetch_add(1);
+    }
+
+    void DespawnRemotePed(ivcoop::common::PlayerId) override {
+        despawn_count_.fetch_add(1);
+    }
+
+    std::optional<int8_t> ReadLocalVehicle(ivcoop::common::PlayerId, ivcoop::common::protocol::VehicleSnapshotMsg& out) override {
+        out = local_vehicle;
+        return local_seat;
+    }
+
+    void LeaveLocalVehicleSeat(ivcoop::common::EntityNetId vehicle, int8_t seat) override {
+        if (vehicle == local_vehicle.vehicle_net_id && local_seat == seat) ++local_leave_count;
+    }
+
+    bool BindWorldVehicle(ivcoop::common::EntityNetId vehicle, const std::string&, int8_t,
+                          const ivcoop::common::Vec3* host_claim_position) override {
+        const auto id = ivcoop::common::WorldVehicleId(vehicle);
+        if (host_claim_position && std::ranges::none_of(world_entities, [id](const auto& entity) {
+            return entity.id == id && entity.kind == ivcoop::common::protocol::WorldEntityKind::Vehicle;
+        })) return false;
+        if (!host_claim_position) mirrored.erase(id);
+        bound_world_vehicle = vehicle;
+        return true;
+    }
+
+    ivcoop::common::EntityNetId bound_world_vehicle = 0;
+
+    void ApplyRemoteVehicle(ivcoop::common::EntityNetId id, const std::string& model, const ivcoop::common::Vec3& pos,
+                            const ivcoop::common::Quat&, const ivcoop::common::Vec3& velocity, bool airborne) override {
+        last_vehicle_transform = id;
+        last_vehicle_model = model;
+        last_vehicle_position = pos;
+        last_vehicle_velocity = velocity;
+        last_vehicle_airborne = airborne;
+    }
+    bool last_vehicle_airborne = false;
+
+    void SetPedVehicleSeat(ivcoop::common::PlayerId, ivcoop::common::EntityNetId veh_id, int8_t seat, ivcoop::common::protocol::VehicleOccupancyAction) override {
+        last_veh_id_.store(veh_id);
+        last_seat_.store(seat);
+    }
+
+    void SetRemotePedIdentity(ivcoop::common::PlayerId id, const std::string& name, ivcoop::common::PlayerId slot) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        identities[id] = {name, slot};
+    }
+    void SetRemotePedWeapon(ivcoop::common::PlayerId id, uint32_t weapon) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        weapons[id] = weapon;
+    }
+    bool ReadEnvironment(ivcoop::common::protocol::WorldEnvironmentMsg& out) const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!local_environment) return false;
+        out = *local_environment;
+        return true;
+    }
+    void ApplyEnvironment(const ivcoop::common::protocol::WorldEnvironmentMsg& env) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        applied_environment = env;
+        ++apply_environment_count;
+    }
+    void ReleaseEnvironment() override { ++release_environment_count; }
+    bool ReadSpawnPointNearLocalPlayer(ivcoop::common::protocol::SpawnPointMsg& out) const override {
+        if (!spawn_point) return false;
+        out = *spawn_point;
+        return true;
+    }
+    TeleportResult TeleportLocalPlayer(const ivcoop::common::protocol::SpawnPointMsg& spawn) override {
+        teleported_to = spawn;
+        ++teleport_calls;
+        return teleport_calls < 3 ? TeleportResult::InProgress : TeleportResult::Done; // multi-tick like the game
+    }
+    void SetFriendlyFire(bool enabled) override { friendly_fire = enabled; }
+    uint32_t TakeDamageDealtTo(ivcoop::common::PlayerId id, uint32_t& weapon) override {
+        const auto it = pending_damage.find(id);
+        if (it == pending_damage.end()) return 0;
+        const uint32_t amount = it->second;
+        pending_damage.erase(it);
+        weapon = 15;
+        return amount;
+    }
+    void ApplyDamageToLocalPlayer(uint32_t amount) override { applied_damage.push_back(amount); }
+    struct VehicleExtras { float engine = 0, body = 0; bool siren = false, horn = false; uint8_t radio = 0; };
+    void ApplyRemoteVehicleState(ivcoop::common::EntityNetId id, float engine, float body, bool siren, bool horn,
+                                 uint8_t radio) override {
+        vehicle_extras[id] = {engine, body, siren, horn, radio};
+    }
+    struct Bodywork { uint8_t open = 0, damaged = 0, windows = 0; };
+    void ApplyRemoteVehicleBodywork(ivcoop::common::EntityNetId id, uint8_t open, uint8_t damaged, uint8_t windows) override {
+        bodywork[id] = {open, damaged, windows};
+    }
+    std::map<ivcoop::common::EntityNetId, Bodywork> bodywork;
+    void ApplyRemoteVehicleLights(ivcoop::common::EntityNetId id, uint8_t lights) override { vehicle_lights[id] = lights; }
+    std::map<ivcoop::common::EntityNetId, uint8_t> vehicle_lights;
+    std::map<ivcoop::common::PlayerId, uint16_t> last_flags;
+    bool IsLocalVehicleJumpCinematic() const override { return local_jump_cinematic; }
+    void SetSharedVehicleCinematic(ivcoop::common::EntityNetId vehicle) override { cinematic_vehicle = vehicle; }
+    bool local_jump_cinematic = false;
+    ivcoop::common::EntityNetId cinematic_vehicle = 0;
+    std::vector<ivcoop::common::protocol::WorldEntityState> CollectWorldEntities(
+        const std::vector<ivcoop::common::Vec3>& focus) override {
+        last_focus = focus;
+        return world_entities;
+    }
+    bool IsWorldSimulationPaused() const override { return world_paused; }
+    bool world_paused = false;
+    void SetWorldMirror(bool enabled) override { mirror = enabled; }
+    void ApplyWorldEntity(const ivcoop::common::protocol::WorldEntityState& s) override { mirrored[s.id] = s; }
+    void RemoveWorldEntity(uint16_t id) override {
+        mirrored.erase(id);
+        removed.push_back(id);
+    }
+    std::vector<std::pair<uint16_t, uint32_t>> TakeWorldDamageDealt() override {
+        auto hits = std::move(pending_world_hits);
+        pending_world_hits.clear();
+        return hits;
+    }
+    void ApplyWorldDamage(uint16_t id, uint32_t amount) override { applied_world_damage.emplace_back(id, amount); }
+    std::optional<uint8_t> TakeCheatUsed() override {
+        auto cheat = pending_cheat;
+        pending_cheat.reset();
+        return cheat;
+    }
+    void UndoCheat() override { ++cheat_undos; }
+    MissionStatus ReadMissionStatus() override { return mission_status; }
+    bool SkipCutscene() override {
+        ++cutscene_skips;
+        mission_status.cutscene = false;
+        return true;
+    }
+    MissionStatus mission_status;
+    int cutscene_skips = 0;
+    std::optional<int32_t> ReadLocalMoney() const override { return money; }
+    void AddLocalMoney(int32_t amount) override { money += amount; ++money_adds; }
+    void SetPartnerHidden(ivcoop::common::PlayerId id, bool hidden) override { hidden_partners[id] = hidden; }
+    void SetCutsceneProtection(bool enabled) override { cutscene_protected = enabled; }
+    void DirectPoliceAtPartners(bool has_wanted) override { police_wanted = has_wanted; }
+    std::optional<DetectedExplosion> DetectExplosion(const std::vector<ivcoop::common::Vec3>&, bool only_own) override {
+        if (!next_explosion || (only_own && !next_explosion->by_local_player)) return std::nullopt;
+        auto found = next_explosion;
+        next_explosion.reset();
+        return found;
+    }
+    void ReplayExplosion(uint8_t type, const ivcoop::common::Vec3& position, bool shield_local) override {
+        replayed.push_back({type, position, shield_local});
+    }
+    std::optional<bool> police_wanted;
+    std::optional<DetectedExplosion> next_explosion;
+    struct Replayed {
+        uint8_t type;
+        ivcoop::common::Vec3 position;
+        bool shield;
+    };
+    std::vector<Replayed> replayed;
+    int32_t money = 0;
+    int money_adds = 0;
+    std::array<bool, ivcoop::common::kMaxPlayers> hidden_partners{};
+    bool cutscene_protected = false;
+    void SetExperimentalPlayerPeds(bool enabled, ivcoop::common::PlayerId local_id) override {
+        player_peds = enabled;
+        player_peds_local_id = local_id;
+    }
+    bool ExperimentalPlayerPeds() const override { return player_peds; }
+    bool player_peds = false;
+    ivcoop::common::PlayerId player_peds_local_id = 255;
+    bool EnterNearestPartnerCarAsPassenger() override {
+        ++passenger_entry_calls;
+        return true;
+    }
+    int passenger_entry_calls = 0;
+    std::vector<std::pair<uint16_t, uint32_t>> pending_world_hits;
+    std::vector<std::pair<uint16_t, uint32_t>> applied_world_damage;
+    std::optional<uint8_t> pending_cheat;
+    int cheat_undos = 0;
+    std::vector<ivcoop::common::protocol::WorldEntityState> world_entities;
+    std::vector<ivcoop::common::Vec3> last_focus;
+    bool mirror = false;
+    std::map<uint16_t, ivcoop::common::protocol::WorldEntityState> mirrored;
+    std::vector<uint16_t> removed;
+    std::optional<uint8_t> ReadWantedLevel() const override { return wanted; }
+    void ApplyWantedLevel(uint8_t level) override {
+        wanted = level;
+        ++wanted_applies;
+    }
+    std::map<ivcoop::common::EntityNetId, VehicleExtras> vehicle_extras;
+    std::map<ivcoop::common::PlayerId, std::pair<bool, float>> aim;
+    uint8_t wanted = 0;
+    int wanted_applies = 0;
+    bool IsLocalPlayerDown() const override { return down; }
+    TeleportResult ReviveLocalPlayer(const std::optional<ivcoop::common::Vec3>& near, float) override {
+        revive_near = near;
+        if (++revive_calls % 3 != 0) return TeleportResult::InProgress; // multi-tick like the game
+        down = false;
+        return TeleportResult::Done;
+    }
+    void SetRespawnFallback(const std::optional<ivcoop::common::Vec3>& near, float) override {
+        respawn_fallback = near;
+        ++fallback_updates;
+    }
+    bool down = false;
+    int revive_calls = 0;
+    std::optional<ivcoop::common::Vec3> revive_near;
+    std::optional<ivcoop::common::Vec3> respawn_fallback;
+    int fallback_updates = 0;
+    bool friendly_fire = false;
+    std::map<ivcoop::common::PlayerId, uint32_t> pending_damage;
+    std::vector<uint32_t> applied_damage;
+    std::optional<ivcoop::common::protocol::SpawnPointMsg> spawn_point;
+    std::optional<ivcoop::common::protocol::SpawnPointMsg> teleported_to;
+    int teleport_calls = 0;
+
+    std::map<ivcoop::common::PlayerId, std::pair<std::string, ivcoop::common::PlayerId>> identities;
+    std::map<ivcoop::common::PlayerId, uint32_t> weapons;
+    std::optional<ivcoop::common::protocol::WorldEnvironmentMsg> local_environment;
+    std::optional<ivcoop::common::protocol::WorldEnvironmentMsg> applied_environment;
+    int apply_environment_count = 0;
+    int release_environment_count = 0;
+
+    std::atomic<int> spawned_count_{0};
+    std::atomic<int> update_count_{0};
+    std::atomic<int> despawn_count_{0};
+    std::atomic<int> last_spawned_id_{-1};
+    std::atomic<uint32_t> last_veh_id_{0};
+    std::atomic<int> last_seat_{-1};
+    ivcoop::common::protocol::VehicleSnapshotMsg local_vehicle;
+    std::optional<int8_t> local_seat;
+    int local_leave_count = 0;
+    ivcoop::common::EntityNetId last_vehicle_transform = 0;
+    std::string last_vehicle_model;
+    ivcoop::common::Vec3 last_vehicle_position;
+    ivcoop::common::Vec3 last_vehicle_velocity;
+
+private:
+    ivcoop::common::Episode episode_;
+    std::string version_;
+    mutable std::mutex mutex_;
+    bool has_local_snap_ = false;
+    ivcoop::common::protocol::PlayerSnapshotMsg local_snap_{};
+    ivcoop::common::Vec3 last_remote_pos_{};
+};
+
+void TestSerializerAndMessages() {
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+
+    // Primitive serializer round-trip
+    ByteWriter writer;
+    writer.WriteHeader(PacketType::ChatMessage, 10);
+    writer.WriteU32(42);
+    writer.WriteU64(987654321012ULL);
+    writer.WriteF32(3.5f);
+    writer.WriteBool(true);
+    writer.WriteString("Liberty City");
+
+    ByteReader reader(writer.Data().data(), writer.Data().size());
+    PacketHeader hdr{};
+    CHECK(reader.ReadHeader(hdr));
+    CHECK(hdr.type == PacketType::ChatMessage);
+    uint32_t u32 = 0;
+    uint64_t u64 = 0;
+    float f32 = 0.0f;
+    bool b = false;
+    std::string text;
+    CHECK(reader.ReadU32(u32) && u32 == 42);
+    CHECK(reader.ReadU64(u64) && u64 == 987654321012ULL);
+    CHECK(reader.ReadF32(f32) && Near(f32, 3.5f));
+    CHECK(reader.ReadBool(b) && b);
+    CHECK(reader.ReadString(text) && text == "Liberty City");
+
+    // Helper to unframe & verify header
+    auto unframe = [](const std::vector<uint8_t>& raw, PacketType expected, const uint8_t*& p, size_t& sz) {
+        PacketHeader h{};
+        if (!UnframePacket(raw, h, p, sz)) return false;
+        return h.type == expected && h.protocol_version == kProtocolVersion;
+    };
+
+    const uint8_t* p = nullptr;
+    size_t sz = 0;
+
+    // HandshakeRequest
+    HandshakeRequestMsg hreq{kProtocolVersion, Episode::TLAD, "1.2.0.59", "Johnny", "player_tlad", 777};
+    auto hreq_raw = EncodeHandshakeRequest(hreq);
+    HandshakeRequestMsg hreq_out{};
+    CHECK(unframe(hreq_raw, PacketType::HandshakeRequest, p, sz));
+    CHECK(DecodeHandshakeRequest(p, sz, hreq_out));
+    CHECK(hreq_out.episode == Episode::TLAD && hreq_out.player_name == "Johnny" && hreq_out.session_token == 777);
+
+    // HandshakeResponse
+    HandshakeResponseMsg hresp{true, 2, Episode::IV, kProtocolVersion, "1.2.0.59", "", {true, false, false, true, true, true}};
+    auto hresp_raw = EncodeHandshakeResponse(hresp);
+    HandshakeResponseMsg hresp_out{};
+    CHECK(unframe(hresp_raw, PacketType::HandshakeResponse, p, sz));
+    CHECK(DecodeHandshakeResponse(p, sz, hresp_out));
+    CHECK(hresp_out.accepted && hresp_out.assigned_player_id == 2 && hresp_out.rules.friendly_fire);
+
+    // PlayerRoster
+    PlayerRosterMsg roster;
+    roster.players.push_back({0, true, true, "Niko", "player", {66, 165, 245, 255}, 0});
+    roster.players.push_back({1, false, true, "Roman", "ig_roman", {102, 187, 106, 255}, 34});
+    auto roster_raw = EncodePlayerRoster(roster);
+    PlayerRosterMsg roster_out;
+    CHECK(unframe(roster_raw, PacketType::PlayerRoster, p, sz));
+    CHECK(DecodePlayerRoster(p, sz, roster_out));
+    CHECK(roster_out.players.size() == 2 && roster_out.players[1].ping_ms == 34);
+
+    // PlayerSnapshot
+    PlayerSnapshotMsg ps{1, 1500, {10.0f, 20.0f, 30.0f}, {1.0f, 2.0f, 0.0f}, 1.5f, -0.2f, 180.0f, 50.0f, 7, PlayerAnimFlag::InCover | PlayerAnimFlag::Aiming, 42, 1};
+    auto ps_raw = EncodePlayerSnapshot(ps);
+    PlayerSnapshotMsg ps_out{};
+    CHECK(unframe(ps_raw, PacketType::PlayerSnapshot, p, sz));
+    CHECK(DecodePlayerSnapshot(p, sz, ps_out));
+    CHECK(ps_out.player_id == 1 && Near(ps_out.position.y, 20.0f) && ps_out.vehicle_net_id == 42 && ps_out.seat_index == 1);
+
+    // VehicleSnapshot
+    VehicleSnapshotMsg vs{99, 1, 2000, "infernus", {1.0f, 2.0f, 3.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {15.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.1f}, 950.0f, 900.0f, 0.2f, 0.8f, 0.0f, true, true, false, 4};
+    vs.airborne = true;
+    auto vs_raw = EncodeVehicleSnapshot(vs);
+    VehicleSnapshotMsg vs_out{};
+    CHECK(unframe(vs_raw, PacketType::VehicleSnapshot, p, sz));
+    CHECK(DecodeVehicleSnapshot(p, sz, vs_out));
+    CHECK(vs_out.vehicle_net_id == 99 && vs_out.model_name == "infernus" && vs_out.siren_on && vs_out.radio_station == 4 && vs_out.airborne);
+    CHECK(vs_out.doors_open == 0 && vs_out.doors_damaged == 0 && vs_out.windows_broken == 0);
+    // Bodywork (protocol 5): door/window masks round-trip; bits past the 6 doors/windows are rejected.
+    vs.doors_open = 0b100001;     // front-left door and trunk
+    vs.doors_damaged = 0b000010;  // front-right door
+    vs.windows_broken = 0b010000; // window 4
+    vs_raw = EncodeVehicleSnapshot(vs);
+    CHECK(unframe(vs_raw, PacketType::VehicleSnapshot, p, sz));
+    CHECK(DecodeVehicleSnapshot(p, sz, vs_out));
+    CHECK(vs_out.doors_open == 0b100001 && vs_out.doors_damaged == 0b000010 && vs_out.windows_broken == 0b010000);
+    {
+        std::vector<uint8_t> bad_doors(p, p + sz);
+        bad_doors[sz - 3] = 0x40; // a 7th door
+        CHECK(!DecodeVehicleSnapshot(bad_doors.data(), bad_doors.size(), vs_out));
+        std::vector<uint8_t> bad_windows(p, p + sz);
+        bad_windows[sz - 1] = 0x80;
+        CHECK(!DecodeVehicleSnapshot(bad_windows.data(), bad_windows.size(), vs_out));
+        std::vector<uint8_t> bad_lights(p, p + sz);
+        bad_lights[sz - 7] = 0x04; // lights byte sits before horn, radio, airborne and the 3 bodywork bytes
+        CHECK(!DecodeVehicleSnapshot(bad_lights.data(), bad_lights.size(), vs_out));
+        bad_lights[sz - 7] = VehicleLight::Headlights | VehicleLight::TaxiLight;
+        CHECK(DecodeVehicleSnapshot(bad_lights.data(), bad_lights.size(), vs_out) && vs_out.lights == VehicleLight::Mask);
+        std::vector<uint8_t> short_payload(p, p + sz - 1); // a protocol 4 snapshot has no bodywork
+        CHECK(!DecodeVehicleSnapshot(short_payload.data(), short_payload.size(), vs_out));
+    }
+
+    // VehicleOccupancyEvent
+    VehicleOccupancyEventMsg vo{2, 99, "taxi", 1, VehicleOccupancyAction::Entered};
+    auto vo_raw = EncodeVehicleOccupancyEvent(vo);
+    VehicleOccupancyEventMsg vo_out{};
+    CHECK(unframe(vo_raw, PacketType::VehicleOccupancyEvent, p, sz));
+    CHECK(DecodeVehicleOccupancyEvent(p, sz, vo_out));
+    const VehicleParkedPoseMsg parked{99, {34.0f, 4.0f, 3.0f}, {0.0f, 0.0f, 0.0f, 1.0f}};
+    const auto parked_raw = EncodeVehicleParkedPose(parked);
+    VehicleParkedPoseMsg parked_out;
+    CHECK(unframe(parked_raw, PacketType::VehicleParkedPose, p, sz));
+    CHECK(DecodeVehicleParkedPose(p, sz, parked_out));
+    CHECK(parked_out.vehicle_net_id == parked.vehicle_net_id && Near(parked_out.position.x, parked.position.x));
+    CHECK(Near(parked_out.rotation.w, parked.rotation.w));
+    CHECK(sz > 0 && !DecodeVehicleParkedPose(p, sz - 1, parked_out));
+    const auto invalid_pose = EncodeVehicleParkedPose({99, {}, {0.0f, 0.0f, 0.0f, 0.0f}});
+    CHECK(unframe(invalid_pose, PacketType::VehicleParkedPose, p, sz));
+    CHECK(!DecodeVehicleParkedPose(p, sz, parked_out));
+    CHECK(vo_out.player_id == 2 && vo_out.seat_index == 1 && vo_out.action == VehicleOccupancyAction::Entered);
+
+    // InviteCode round-trip + corruption rejection
+    InviteEndpoint ep{{192, 168, 1, 55}, 7788, 123456789u};
+    std::string code = EncodeInviteCode(ep);
+    auto decoded = DecodeInviteCode(code);
+    CHECK(decoded.has_value());
+    CHECK(decoded->ipv4 == ep.ipv4 && decoded->port == ep.port && decoded->session_token == ep.session_token);
+    code[0] = (code[0] == '0') ? '1' : '0';
+    CHECK(!DecodeInviteCode(code).has_value());
+}
+
+void TestLanSessionSelection() {
+    using namespace ivcoop::common;
+    using ivcoop::net::LanServerBeacon;
+    using ivcoop::net::LanSessionList;
+    LanSessionList sessions;
+    LanServerBeacon first{"192.168.1.10", 7788, kProtocolVersion, Episode::IV, 1, 4, 11, "Host"};
+    auto second = first;
+    second.game_port = 7800;
+    second.session_token = 22;
+    auto incompatible = first;
+    incompatible.host_ip = "192.168.1.20";
+    incompatible.episode = Episode::TLAD;
+
+    sessions.Update({first, second, incompatible}, Episode::IV, 100);
+    CHECK(sessions.Size() == 2 && sessions.Selected() && sessions.Selected()->SameEndpoint(first));
+    sessions.SelectNext();
+    CHECK(sessions.Selected() && sessions.Selected()->SameEndpoint(second));
+
+    second.player_count = 2;
+    sessions.Update({second, first}, Episode::IV, 1100);
+    CHECK(sessions.Size() == 2 && sessions.Selected() && sessions.Selected()->SameEndpoint(second) &&
+          sessions.Selected()->player_count == 2);
+    auto full = second;
+    full.player_count = full.max_players;
+    sessions.Update({full}, Episode::IV, 1200);
+    CHECK(sessions.Size() == 1 && sessions.Selected() && sessions.Selected()->SameEndpoint(first));
+    sessions.Update({incompatible}, Episode::TLAD, 1300);
+    CHECK(sessions.Size() == 1 && sessions.Selected() && sessions.Selected()->SameEndpoint(incompatible));
+
+    sessions.Update({first, second}, Episode::IV, 2000);
+    sessions.Update({second}, Episode::IV, 6500);
+    sessions.Update({}, Episode::IV, 7000);
+    CHECK(sessions.Size() == 1 && sessions.Selected() && sessions.Selected()->SameEndpoint(second));
+    sessions.SelectNext();
+    CHECK(sessions.Selected() && sessions.Selected()->SameEndpoint(second));
+    sessions.Clear();
+    sessions.SelectNext();
+    CHECK(sessions.Size() == 0 && !sessions.Selected());
+}
+
+void TestMainThreadQueue() {
+    using ivcoop::game::MainThreadQueue;
+    MainThreadQueue queue;
+    std::vector<int> executed;
+    const auto record = [&](int value) { return [&, value] { executed.push_back(value); }; };
+
+    queue.EnqueueTransient(record(1), 10);
+    queue.Enqueue(record(2));
+    queue.EnqueueTransient(record(3), 20);
+    queue.Drain(10);
+    CHECK(executed == (std::vector<int>{2, 3}));
+
+    executed.clear();
+    queue.Enqueue(record(-1));
+    const auto limit = static_cast<int>(MainThreadQueue::kMaxTransientTasks);
+    for (int i = 0; i < limit; ++i) queue.EnqueueTransient(record(i), 50);
+    queue.Enqueue(record(-2));
+    queue.EnqueueTransient(record(limit), 50);
+    queue.Drain(30);
+    std::vector<int> expected{-1};
+    for (int i = 1; i < limit; ++i) expected.push_back(i);
+    expected.push_back(-2);
+    expected.push_back(limit);
+    CHECK(executed == expected);
+
+    queue.Enqueue(record(1));
+    queue.EnqueueTransient(record(2), 50);
+    queue.Clear();
+    queue.Drain(30);
+    CHECK(executed == expected);
+}
+
+void TestSnapshotBuffers() {
+    ivcoop::net::SnapshotBuffer buf;
+    buf.Push({100, {0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, 0.0f});
+    buf.Push({200, {10.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, 0.5f});
+    buf.Push({150, {99.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 0.0f}); // out-of-order dropped
+    auto mid = buf.Sample(150);
+    CHECK(mid.has_value());
+    CHECK(Near(mid->position.x, 5.0f));
+    CHECK(Near(mid->heading_rad, 0.25f));
+
+    // Capped extrapolation (max 150ms)
+    auto extrap = buf.Sample(5000);
+    CHECK(extrap.has_value());
+    CHECK(Near(extrap->position.x, 10.15f));
+
+    buf.Push({250, {700.0f, 0.0f, 0.0f}, {}, 1.0f});
+    buf.Push({225, {11.0f, 0.0f, 0.0f}, {}, 0.5f});
+    const auto teleported = buf.Sample(220);
+    CHECK(buf.Size() == 1 && teleported && Near(teleported->position.x, 700.0f));
+    buf.Push({300, {701.0f, 0.0f, 0.0f}, {}, 1.0f});
+    const auto resumed = buf.Sample(275);
+    CHECK(resumed && Near(resumed->position.x, 700.5f));
+    buf.Push({800, {703.0f, 0.0f, 0.0f}, {}, 1.0f});
+    const auto after_gap = buf.Sample(750);
+    CHECK(buf.Size() == 1 && after_gap && Near(after_gap->position.x, 703.0f));
+
+    ivcoop::net::VehicleSnapshotBuffer vbuf;
+    vbuf.Push({100, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}, {}});
+    vbuf.Push({200, {0.0f, 20.0f, 0.0f}, {0.0f, 0.0f, 0.70710678f, 0.70710678f}, {0.0f, 0.0f, 0.0f}, {}});
+    auto vmid = vbuf.Sample(150);
+    CHECK(vmid.has_value());
+    CHECK(Near(vmid->position.y, 10.0f));
+    CHECK(Near(vmid->rotation.z, 0.382683f, 1e-3f));
+
+    vbuf.Push({300, {0.0f, 50.0f, 0.0f}, {}, {0.0f, 100.0f, 0.0f}, {}});
+    const auto fast_vehicle = vbuf.Sample(250);
+    CHECK(vbuf.Size() == 3 && fast_vehicle && Near(fast_vehicle->position.y, 35.0f));
+    vbuf.Push({350, {0.0f, 500.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 1.2f}, {}, {}});
+    const auto relocated_vehicle = vbuf.Sample(325);
+    CHECK(vbuf.Size() == 1 && relocated_vehicle && Near(relocated_vehicle->position.y, 500.0f) &&
+          Near(relocated_vehicle->rotation.w, 1.0f));
+}
+
+void TestSessionPlayerAndVehicleServices() {
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using namespace ivcoop::features;
+
+    // Session slot management + validation
+    session::SessionService host_session;
+    host_session.StartHost({kProtocolVersion, Episode::IV, "1.2.0.59"}, "HostNiko", "player", {127, 0, 0, 1}, 7788, 999);
+    CHECK(host_session.ConnectedPlayerCount() == 1);
+
+    auto bad_ep = host_session.HandleHandshakeRequest(1, {kProtocolVersion, Episode::TBoGT, "1.2.0.59", "Luis", "player", 999});
+    CHECK(!bad_ep.accepted && bad_ep.error_key == "error.episode_mismatch");
+
+    auto bad_tok = host_session.HandleHandshakeRequest(1, {kProtocolVersion, Episode::IV, "1.2.0.59", "P2", "player", 111});
+    CHECK(!bad_tok.accepted && bad_tok.error_key == "error.invalid_token");
+
+    auto ok1 = host_session.HandleHandshakeRequest(1, {kProtocolVersion, Episode::IV, "1.2.0.59", "P2", "player", 999});
+    auto ok2 = host_session.HandleHandshakeRequest(2, {kProtocolVersion, Episode::IV, "1.2.0.59", "P3", "player", 999});
+    auto ok3 = host_session.HandleHandshakeRequest(3, {kProtocolVersion, Episode::IV, "1.2.0.59", "P4", "player", 999});
+    auto full = host_session.HandleHandshakeRequest(4, {kProtocolVersion, Episode::IV, "1.2.0.59", "P5", "player", 999});
+    CHECK(ok1.accepted && ok2.accepted && ok3.accepted);
+    CHECK(!full.accepted && full.error_key == "error.session_full");
+    CHECK(host_session.ConnectedPlayerCount() == 4);
+
+    // Disconnect frees slot for reconnect
+    auto freed = host_session.HandlePeerDisconnected(2);
+    CHECK(freed.has_value() && *freed == 2);
+    CHECK(host_session.ConnectedPlayerCount() == 3);
+    auto rejoin = host_session.HandleHandshakeRequest(5, {kProtocolVersion, Episode::IV, "1.2.0.59", "P3_back", "player", 999});
+    CHECK(rejoin.accepted && rejoin.assigned_player_id == 2);
+
+    // Player sync + echo prevention
+    player_sync::PlayerSyncService psync;
+    CHECK(!psync.ShouldApplyDamage(true, true, true));
+    CHECK(!psync.ShouldApplyDamage(false, true, false));
+    CHECK(psync.ShouldApplyDamage(true, true, false));
+    psync.ApplyRemoteSnapshot({1, 100000, {0, 0, 0}, {0, 0, 0}, 0, 0, 200, 0, 0, 0, 0, -1}, 100);
+    psync.ApplyRemoteSnapshot({1, 100100, {20, 0, 0}, {0, 0, 0}, 0, 0, 200, 0, 0, 0, 0, -1}, 200);
+    psync.UpdateInterpolation(250, 100);
+    auto rp = psync.GetRemotePlayer(1);
+    CHECK(rp.has_value() && Near(rp->position.x, 10.0f));
+    psync.ApplyRemoteSnapshot({1, 100200, {180.0f, 0, 0}, {}, 1.0f, 0, 200, 0, 0, 0, 0, -1}, 260);
+    psync.UpdateInterpolation(260, 100);
+    rp = psync.GetRemotePlayer(1);
+    CHECK(rp && Near(rp->position.x, 180.0f) && Near(rp->heading_rad, 1.0f));
+
+    // Vehicle sync: driver + passenger + seat conflict + echo rejection + disconnect cleanup
+    vehicle_sync::VehicleSyncService vsync;
+    std::string reason;
+    CHECK(vsync.ApplyOccupancyEvent({0, 50, "roman_taxi", 0, VehicleOccupancyAction::Entered}, reason));
+    CHECK(vsync.ApplyOccupancyEvent({1, 50, "roman_taxi", 1, VehicleOccupancyAction::Entered}, reason));
+    CHECK(!vsync.ApplyOccupancyEvent({2, 50, "roman_taxi", 0, VehicleOccupancyAction::Entered}, reason));
+    CHECK(reason == "seat_occupied");
+
+    VehicleSnapshotMsg echo_snap;
+    echo_snap.vehicle_net_id = 50;
+    echo_snap.driver_id = 2;
+    echo_snap.timestamp_ms = 500;
+    CHECK(!vsync.ApplyRemoteSnapshot(echo_snap, 0, 500)); // Local player 0 is driver -> ignore echo
+
+    vsync.RemovePlayerFromAllVehicles(1);
+    CHECK(!vsync.FindPlayerSeat(1).has_value());
+    vsync.RemovePlayerFromAllVehicles(0);
+    auto v = vsync.GetVehicle(50);
+    CHECK(v.has_value() && !v->has_driver);
+}
+
+void TestVehicleStopsWhenDriverLeaves() {
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using ivcoop::features::vehicle_sync::VehicleSyncService;
+
+    for (const bool disconnected : {false, true}) {
+        VehicleSyncService service;
+        constexpr EntityNetId taxi = 50;
+        const VehicleOccupancyEventMsg driver{1, taxi, "TAXI", 0, VehicleOccupancyAction::Entered};
+        const VehicleOccupancyEventMsg passenger{2, taxi, "TAXI", 1, VehicleOccupancyAction::Entered};
+        std::string reason;
+        CHECK(service.ApplyOccupancyEvent(driver, reason));
+        CHECK(service.ApplyOccupancyEvent(passenger, reason));
+
+        VehicleSnapshotMsg moving;
+        moving.vehicle_net_id = taxi;
+        moving.driver_id = driver.player_id;
+        moving.position.x = 10.0f;
+        moving.velocity.x = 10.0f;
+        moving.angular_velocity.z = 1.0f;
+        CHECK(service.ApplyRemoteSnapshot(moving, 0, 1000));
+        CHECK(service.ApplyOccupancyEvent(driver, reason));
+        service.UpdateInterpolation(1050, 0);
+        const auto rendered = service.GetVehicle(taxi);
+        CHECK(rendered && Near(rendered->position.x, 10.5f));
+
+        if (disconnected) {
+            service.RemovePlayerFromAllVehicles(driver.player_id);
+        } else {
+            auto exited = driver;
+            exited.action = VehicleOccupancyAction::Exited;
+            CHECK(service.ApplyOccupancyEvent(exited, reason));
+        }
+        CHECK(!service.ApplyRemoteSnapshot(moving, 0, 1100)); // Delayed packet from the former driver.
+        service.UpdateInterpolation(1300, 0);
+        const auto stopped = service.GetVehicle(taxi);
+        CHECK(stopped && stopped->has_pose && !stopped->has_driver && stopped->buffer.Size() == 0);
+        CHECK(stopped && Near(stopped->position.x, 10.5f) && Near(stopped->velocity.x, 0.0f) &&
+              Near(stopped->angular_velocity.z, 0.0f));
+        CHECK(service.FindPlayerSeat(passenger.player_id) == std::make_pair(taxi, int8_t{1}));
+
+        CHECK(service.ApplyOccupancyEvent(driver, reason));
+        moving.position.x = 12.0f;
+        CHECK(service.ApplyRemoteSnapshot(moving, 0, 1350));
+        const auto restarted = service.GetVehicle(taxi);
+        CHECK(restarted && restarted->buffer.Size() == 1 && Near(restarted->position.x, 12.0f));
+    }
+
+    VehicleSyncService service;
+    const VehicleParkedPoseMsg pose{74, {80.0f, 0.0f, 0.0f}, {}};
+    std::string reason;
+    CHECK(!service.ApplyParkedPose(pose));
+    CHECK(service.ApplyOccupancyEvent({1, 74, "TAXI", 1, VehicleOccupancyAction::Entered}, reason));
+    CHECK(service.ApplyParkedPose(pose));
+    CHECK(service.ApplyOccupancyEvent({0, 74, "TAXI", 0, VehicleOccupancyAction::Entered}, reason));
+    CHECK(!service.ApplyParkedPose(pose));
+    VehicleSnapshotMsg host_pose;
+    host_pose.vehicle_net_id = 74;
+    host_pose.position.x = 82.0f;
+    service.RememberLocalDriverPose(host_pose);
+    CHECK(service.ApplyOccupancyEvent({0, 74, "TAXI", 0, VehicleOccupancyAction::Exited}, reason));
+    const auto stopped = service.GetVehicle(74);
+    CHECK(stopped && stopped->has_pose && Near(stopped->position.x, 82.0f));
+}
+
+void TestEnetLoopbackCoopRuntime() {
+    using namespace ivcoop::client;
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using ivcoop::features::session::ConnectionState;
+
+    auto host_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto client1_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto client2_bridge = std::make_shared<FakeGameBridge>(Episode::TBoGT);
+
+    CoopRuntime host;
+    CoopRuntime client1;
+    CoopRuntime client2;
+
+    host.Initialize(host_bridge);
+    client1.Initialize(client1_bridge);
+    client2.Initialize(client2_bridge);
+
+    // Use port 0 so OS assigns a free UDP port automatically!
+    CHECK(host.HostSession("NikoHost", {127, 0, 0, 1}, 0, 424242u));
+    const uint16_t port = host.BoundPort();
+    CHECK(port != 0);
+
+    const std::string invite = host.Session().InviteCode();
+    CHECK(!invite.empty());
+
+    // Client 1 (matching IV episode) joins via Invite Code.
+    CHECK(client1.JoinByInviteCode(invite, "RomanP2", "ig_roman"));
+
+    // Client 2 (mismatched TBoGT episode) tries to join -> must be rejected cleanly.
+    CHECK(client2.JoinByInviteCode(invite, "LuisWrongEp", "player"));
+
+    // Pump main threads for up to 2.5 seconds until handshake settles.
+    bool c1_connected = false;
+    bool c2_rejected = false;
+    for (int i = 0; i < 250; ++i) {
+        host.TickMainThread();
+        client1.TickMainThread();
+        client2.TickMainThread();
+        if (client1.Session().State() == ivcoop::features::session::ConnectionState::Connected) {
+            c1_connected = true;
+        }
+        if (client2.Session().State() == ivcoop::features::session::ConnectionState::Rejected) {
+            c2_rejected = true;
+        }
+        if (c1_connected && c2_rejected) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    CHECK(c1_connected);
+    CHECK(c2_rejected);
+    CHECK(client2.Session().LastErrorKey() == "error.episode_mismatch");
+    CHECK(!client2.ReconnectLastSession());
+    CHECK(!client1.ReconnectLastSession());
+    CHECK(host.Session().ConnectedPlayerCount() == 2);
+    CHECK(client1.Session().LocalPlayerId() == 1);
+
+    // Client 1 sends position snapshots + enters taxi as passenger (seat 1).
+    PlayerSnapshotMsg snap;
+    snap.position = {100.0f, 200.0f, 15.0f};
+    snap.velocity = {2.0f, 0.0f, 0.0f};
+    snap.heading_rad = 1.25f;
+    client1_bridge->SetLocalSnapshot(snap);
+    client1.NotifyLocalVehicleOccupancy(77, "taxi", 1, VehicleOccupancyAction::Entered);
+
+    bool host_got_remote = false;
+    for (int i = 0; i < 150; ++i) {
+        host.TickMainThread();
+        client1.TickMainThread();
+        if (host_bridge->spawned_count_.load() >= 1 && host_bridge->last_veh_id_.load() == 77) {
+            host_got_remote = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    CHECK(host_got_remote);
+    CHECK(host_bridge->last_seat_.load() == 1);
+    CHECK(host.Vehicles().FindPlayerSeat(1).has_value());
+
+    // Let a motion packet expire on the host's queue while the transport keeps polling.
+    snap.position.x = 900.0f;
+    client1_bridge->SetLocalSnapshot(snap);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    client1.TickMainThread();
+    std::this_thread::sleep_for(std::chrono::milliseconds(650));
+    host.TickMainThread();
+    const auto before_fresh_packet = host.Players().GetRemotePlayer(1);
+    CHECK(before_fresh_packet && before_fresh_packet->position.x < 200.0f);
+    for (int i = 0; i < 100; ++i) {
+        client1.TickMainThread();
+        host.TickMainThread();
+        const auto remote = host.Players().GetRemotePlayer(1);
+        if (remote && remote->position.x >= 900.0f) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto after_fresh_packet = host.Players().GetRemotePlayer(1);
+    CHECK(after_fresh_packet && after_fresh_packet->position.x >= 900.0f);
+
+    // Client 1 disconnects cleanly -> host releases slot and despawns ped.
+    client1.Disconnect();
+    for (int i = 0; i < 150; ++i) {
+        host.TickMainThread();
+        if (host.Session().ConnectedPlayerCount() == 1 && host_bridge->despawn_count_.load() >= 1) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    CHECK(host.Session().ConnectedPlayerCount() == 1);
+    CHECK(host_bridge->despawn_count_.load() >= 1);
+    CHECK(!host.Vehicles().FindPlayerSeat(1).has_value());
+
+    const auto wait_for_client = [&](ConnectionState state) {
+        for (int i = 0; i < 250; ++i) {
+            host.TickMainThread();
+            client1.TickMainThread();
+            if (client1.Session().State() == state) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    CHECK(client1.Overlay().MenuState().can_reconnect);
+    CHECK(client1.JoinDirect("127.0.0.1", port, 1, "Rejected attempt"));
+    CHECK(wait_for_client(ConnectionState::Rejected));
+    CHECK(client1.Session().LastErrorKey() == "error.invalid_token");
+    CHECK(client1.Overlay().MenuState().can_reconnect);
+    CHECK(client1.ReconnectLastSession());
+    CHECK(wait_for_client(ConnectionState::Connected));
+    CHECK(!client1.Overlay().MenuState().can_reconnect);
+    const auto reconnected = host.Session().GetSlotByPlayerId(client1.Session().LocalPlayerId());
+    CHECK(reconnected && reconnected->name == "RomanP2" && reconnected->skin_model == "ig_roman");
+
+    client2.Shutdown();
+    host.Shutdown();
+    CHECK(wait_for_client(ConnectionState::Disconnected));
+    CHECK(client1.Overlay().MenuState().can_reconnect);
+    client1.Shutdown();
+    CHECK(!client1.Overlay().MenuState().can_reconnect);
+}
+
+void TestParkedPoseBroadcast(bool driver_disconnects) {
+    using namespace ivcoop::common;
+    using ivcoop::client::CoopRuntime;
+    using ivcoop::features::session::ConnectionState;
+
+    CoopRuntime host;
+    CoopRuntime driver;
+    CoopRuntime passenger;
+    auto host_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto driver_bridge = driver_disconnects ? std::make_shared<FakeGameBridge>(Episode::IV) : host_bridge;
+    auto passenger_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    host.Initialize(host_bridge);
+    passenger.Initialize(passenger_bridge);
+    CHECK(host.HostSession("Host", {127, 0, 0, 1}, 0));
+    const auto invite = host.Session().InviteCode();
+    const auto pump = [&](const auto& ready, bool tick_passenger = true) {
+        for (int i = 0; i < 400; ++i) {
+            host.TickMainThread();
+            if (driver_disconnects) driver.TickMainThread();
+            if (tick_passenger) passenger.TickMainThread();
+            if (ready()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return false;
+    };
+
+    if (driver_disconnects) {
+        driver.Initialize(driver_bridge);
+        CHECK(driver.JoinByInviteCode(invite, "Driver"));
+        CHECK(pump([&] { return driver.Session().State() == ConnectionState::Connected; }));
+    }
+    CHECK(passenger.JoinByInviteCode(invite, "Passenger"));
+    CHECK(pump([&] { return passenger.Session().State() == ConnectionState::Connected; }));
+
+    constexpr EntityNetId taxi = 51;
+    driver_bridge->SetLocalSnapshot({});
+    driver_bridge->local_vehicle.vehicle_net_id = taxi;
+    driver_bridge->local_vehicle.model_name = "TAXI";
+    driver_bridge->local_vehicle.position.x = 15.0f;
+    driver_bridge->local_seat = int8_t{0};
+    driver_bridge->local_jump_cinematic = true;
+    CHECK(pump([&] {
+        const auto moving = passenger.Vehicles().GetVehicle(taxi);
+        return moving && moving->buffer.Size() >= 2 && Near(passenger_bridge->last_vehicle_position.x, 15.0f);
+    }));
+    CHECK(passenger_bridge->cinematic_vehicle == 0);
+    passenger_bridge->local_vehicle = driver_bridge->local_vehicle;
+    passenger_bridge->local_seat = int8_t{1};
+    const auto passenger_id = passenger.Session().LocalPlayerId();
+    const auto passenger_seat = std::make_pair(taxi, int8_t{1});
+    CHECK(pump([&] { return host.Vehicles().FindPlayerSeat(passenger_id) == passenger_seat; }));
+    CHECK(pump([&] { return passenger_bridge->cinematic_vehicle == taxi; }));
+    CHECK(driver_bridge->cinematic_vehicle == 0);
+    driver_bridge->local_jump_cinematic = false;
+    CHECK(pump([&] { return passenger_bridge->cinematic_vehicle == 0; }));
+    driver_bridge->local_jump_cinematic = true;
+    CHECK(pump([&] { return passenger_bridge->cinematic_vehicle == taxi; }));
+    passenger_bridge->local_seat = int8_t{-1};
+    CHECK(pump([&] { return passenger_bridge->cinematic_vehicle == 0; }));
+    passenger_bridge->local_seat = int8_t{1};
+    CHECK(pump([&] { return passenger_bridge->cinematic_vehicle == taxi; }));
+
+    // Hold the passenger's game ticks while the host sees the taxi arrive and the driver leave.
+    constexpr float stopped_x = 35.0f;
+    driver_bridge->local_vehicle.position.x = stopped_x;
+    CHECK(pump([&] {
+        const auto moving = host.Vehicles().GetVehicle(taxi);
+        return moving && Near(moving->position.x, stopped_x);
+    }, false));
+    if (driver_disconnects) driver.Disconnect();
+    else driver_bridge->local_seat = int8_t{-1};
+    CHECK(pump([&] { return host.Vehicles().GetParkedPose(taxi).has_value(); }, false));
+    CHECK(Near(passenger_bridge->last_vehicle_position.x, 15.0f));
+    CHECK(pump([&] {
+        const auto parked = passenger.Vehicles().GetParkedPose(taxi);
+        return parked && Near(parked->position.x, stopped_x) && Near(passenger_bridge->last_vehicle_position.x, stopped_x);
+    }));
+    CHECK(passenger.Vehicles().FindPlayerSeat(passenger_id) == passenger_seat);
+    CHECK(Near(passenger_bridge->last_vehicle_velocity.x, 0.0f));
+    CHECK(passenger_bridge->cinematic_vehicle == 0);
+
+    passenger.Shutdown();
+    driver.Shutdown();
+    host.Shutdown();
+}
+
+void TestFourPlayerVehicleSession(ivcoop::common::Episode episode) {
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using ivcoop::client::CoopRuntime;
+    using ivcoop::features::session::ConnectionState;
+
+    ivcoop::game::EpisodeGuard guard;
+    CHECK(guard.SelectPartnerModel("ig_roman").empty());
+    guard.SetActiveEpisode(Episode::IV);
+    CHECK(guard.SelectPartnerModel("ig_roman") == "IG_ROMAN");
+    guard.SetActiveEpisode(Episode::TLAD);
+    CHECK(guard.SelectPartnerModel("ig_roman") == "M_Y_GBIK_LO_01");
+    CHECK(guard.IsVehicleModelAllowed("taxi"));
+    CHECK(!guard.IsVehicleModelAllowed("buzzard"));
+
+    std::array<CoopRuntime, kMaxPlayers> players;
+    CoopRuntime extra;
+    auto extra_bridge = std::make_shared<FakeGameBridge>(episode);
+    extra.Initialize(extra_bridge);
+    std::array<std::shared_ptr<FakeGameBridge>, kMaxPlayers> bridges;
+    for (size_t i = 0; i < players.size(); ++i) {
+        bridges[i] = std::make_shared<FakeGameBridge>(episode);
+        players[i].Initialize(bridges[i]);
+        PlayerSnapshotMsg snapshot;
+        snapshot.position.x = 50.0f * static_cast<float>(i);
+        bridges[i]->SetLocalSnapshot(snapshot);
+    }
+
+    const auto pump = [&](const auto& ready) {
+        for (int i = 0; i < 400; ++i) {
+            for (auto& player : players) player.TickMainThread();
+            extra.TickMainThread();
+            if (ready()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return false;
+    };
+
+    CHECK(players[0].HostSession("Host", {127, 0, 0, 1}, 0));
+    const auto invite = players[0].Session().InviteCode();
+    players[1].Initialize(std::make_shared<FakeGameBridge>(episode, "1.2.0.58"));
+    CHECK(players[1].JoinByInviteCode(invite, "Wrong build"));
+    CHECK(pump([&] { return players[1].Session().State() == ConnectionState::Rejected; }));
+    CHECK(players[1].Session().LastErrorKey() == "error.version_mismatch");
+    players[1].Disconnect();
+    players[1].Initialize(bridges[1]);
+    CHECK(players[1].JoinByInviteCode(invite, "Driver"));
+    CHECK(pump([&] { return players[1].Session().State() == ConnectionState::Connected; }));
+
+    constexpr EntityNetId taxi = 42;
+    bridges[1]->local_vehicle.vehicle_net_id = taxi;
+    bridges[1]->local_vehicle.model_name = "TAXI";
+    bridges[1]->local_vehicle.position = {36.0f, 24.0f, 4.0f};
+    bridges[1]->local_seat = int8_t{0};
+    CHECK(pump([&] { return bridges[0]->last_vehicle_transform == taxi; }));
+
+    CHECK(players[2].JoinByInviteCode(invite, "Passenger"));
+    CHECK(players[3].JoinByInviteCode(invite, "Observer"));
+    CHECK(pump([&] {
+        return players[2].Session().ConnectedPlayerCount() == kMaxPlayers &&
+               players[3].Session().ConnectedPlayerCount() == kMaxPlayers &&
+               bridges[2]->last_vehicle_transform == taxi && bridges[3]->last_vehicle_transform == taxi &&
+               bridges[3]->spawned_count_ == kMaxPlayers - 1 && bridges[3]->update_count_ > 0;
+    }));
+    CHECK(Near(bridges[3]->last_vehicle_position.x, 36.0f));
+    const auto passenger = players[2].Session().LocalPlayerId();
+    bridges[2]->local_vehicle = bridges[1]->local_vehicle;
+    bridges[2]->local_seat = int8_t{1};
+    CHECK(pump([&] { return players[3].Vehicles().FindPlayerSeat(passenger) == std::make_pair(taxi, int8_t{1}); }));
+    bridges[2]->local_seat = int8_t{-1};
+    CHECK(pump([&] { return !players[3].Vehicles().FindPlayerSeat(passenger); }));
+
+    // Both clients see seat 1 as free and take it before hearing from the host.
+    for (size_t i : {2, 3}) {
+        bridges[i]->local_vehicle = bridges[1]->local_vehicle;
+        bridges[i]->local_seat = int8_t{1};
+        players[i].NotifyLocalVehicleOccupancy(taxi, "TAXI", 1, VehicleOccupancyAction::Entered);
+    }
+    const auto contested = std::make_pair(taxi, int8_t{1});
+    CHECK(pump([&] {
+        const auto vehicle = players[0].Vehicles().GetVehicle(taxi);
+        if (!vehicle || !vehicle->seats[1] || bridges[2]->local_leave_count + bridges[3]->local_leave_count != 1) return false;
+        return players[2].Vehicles().FindPlayerSeat(*vehicle->seats[1]) == contested &&
+               players[3].Vehicles().FindPlayerSeat(*vehicle->seats[1]) == contested;
+    }));
+    const size_t loser = bridges[2]->local_leave_count ? 2 : 3;
+    const size_t winner = loser == 2 ? 3 : 2;
+    const auto loser_id = players[loser].Session().LocalPlayerId();
+    CHECK(!players[loser].Vehicles().FindPlayerSeat(loser_id));
+    CHECK(players[0].Vehicles().FindPlayerSeat(players[winner].Session().LocalPlayerId()) == contested);
+
+    // Simulate a leave task that has not yet finished, then a boarding attempt in another seat.
+    const auto pending_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(125);
+    CHECK(pump([&] { return std::chrono::steady_clock::now() >= pending_until; }));
+    CHECK(bridges[loser]->local_leave_count == 1);
+    CHECK(!players[0].Vehicles().FindPlayerSeat(loser_id));
+    bridges[loser]->local_seat = int8_t{2};
+    CHECK(pump([&] { return players[winner].Vehicles().FindPlayerSeat(loser_id) == std::make_pair(taxi, int8_t{2}); }));
+
+    bridges[1]->local_vehicle.velocity.x = 10.0f;
+    CHECK(pump([&] { return bridges[loser]->last_vehicle_velocity.x > 0.0f; }));
+    bridges[1]->local_seat = int8_t{-1};
+    CHECK(pump([&] {
+        const auto vehicle = players[loser].Vehicles().GetVehicle(taxi);
+        return vehicle && !vehicle->has_driver && vehicle->seats[2] == loser_id &&
+               Near(bridges[loser]->last_vehicle_velocity.x, 0.0f);
+    }));
+
+    CHECK(extra.JoinByInviteCode(invite, "Fifth player"));
+    CHECK(pump([&] { return extra.Session().State() == ConnectionState::Rejected; }));
+    CHECK(extra.Session().LastErrorKey() == "error.session_full");
+    players[3].Disconnect();
+    CHECK(pump([&] { return players[0].Session().ConnectedPlayerCount() == kMaxPlayers - 1; }));
+    const auto stopped = players[0].Vehicles().GetVehicle(taxi);
+    CHECK(stopped && stopped->has_pose && !stopped->has_driver);
+    CHECK(extra.JoinByInviteCode(invite, "Replacement"));
+    CHECK(pump([&] {
+        return extra.Session().State() == ConnectionState::Connected && extra_bridge->last_vehicle_transform == taxi;
+    }));
+    CHECK(stopped && Near(extra_bridge->last_vehicle_position.x, stopped->position.x));
+    CHECK(Near(extra_bridge->last_vehicle_velocity.x, 0.0f));
+    CHECK(extra.Vehicles().FindPlayerSeat(passenger).has_value());
+    bridges[2]->local_seat = int8_t{-1};
+    CHECK(pump([&] { return !extra.Vehicles().GetVehicle(taxi); }));
+
+    extra.Shutdown();
+    for (auto& player : players) player.Shutdown();
+}
+
+} // namespace
+
+std::string ReadWholeFile(const std::filesystem::path& path) {
+    std::ifstream in(path);
+    std::ostringstream oss;
+    oss << in.rdbuf();
+    return oss.str();
+}
+
+void TestDiagnosticLog() {
+    namespace fs = std::filesystem;
+    namespace logging = ivcoop::common::logging;
+    const fs::path dir = fs::temp_directory_path() / "ivcoop_log_test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    const fs::path log_path = dir / "ivcoop.log";
+
+    CHECK(logging::OpenLogFile(log_path));
+    CHECK(logging::CurrentLogPath() == log_path);
+    logging::LogInfo("first session line");
+    logging::LogError("boom");
+    std::string first = ReadWholeFile(log_path);
+    CHECK(first.find("[INFO ] first session line") != std::string::npos);
+    CHECK(first.find("[ERROR] boom") != std::string::npos);
+    std::vector<std::string> recent;
+    CHECK(logging::TryGetRecentLogLines(recent));
+    CHECK(!recent.empty() && recent.back().find("[ERROR] boom") != std::string::npos);
+    for (int i = 0; i < 200; ++i) logging::LogInfo("filler " + std::to_string(i));
+    CHECK(logging::TryGetRecentLogLines(recent));
+    CHECK(recent.size() <= 60 && recent.back().find("filler 199") != std::string::npos); // bounded ring
+
+    // Re-opening keeps the last session as ivcoop.previous.log.
+    CHECK(logging::OpenLogFile(log_path));
+    logging::LogWarn("second session line");
+    CHECK(ReadWholeFile(dir / "ivcoop.previous.log").find("first session line") != std::string::npos);
+    CHECK(ReadWholeFile(log_path).find("first session line") == std::string::npos);
+
+    // Connection failures must record their concrete reason, not just the UI error key.
+    ivcoop::client::CoopRuntime runtime;
+    runtime.Initialize(std::make_shared<FakeGameBridge>(ivcoop::common::Episode::IV));
+    CHECK(!runtime.JoinByInviteCode("not-an-invite", "Tester"));
+    const std::string joined = ReadWholeFile(log_path);
+    CHECK(joined.find("[WARN ] second session line") != std::string::npos);
+    CHECK(joined.find("valid invite code") != std::string::npos);
+
+    logging::CloseLogFile();
+    CHECK(logging::CurrentLogPath().empty());
+    logging::LogInfo("not written after close");
+    CHECK(ReadWholeFile(log_path).find("not written after close") == std::string::npos);
+    fs::remove_all(dir, ec);
+}
+
+// Runs only when IVCOOP_TEST_RELAY="host:port" points at a running src/server/ivcoop_relay.py
+// (tests/test_relay.py starts one and invokes this binary with --relay-only).
+void TestRelayLoopback(const std::string& relay) {
+    using namespace ivcoop::client;
+    using namespace ivcoop::common;
+    using ivcoop::features::session::ConnectionState;
+    const auto colon = relay.rfind(':');
+    CHECK(colon != std::string::npos);
+    if (colon == std::string::npos) return;
+    const std::string relay_host = relay.substr(0, colon);
+    const auto relay_port = static_cast<uint16_t>(std::stoi(relay.substr(colon + 1)));
+
+    CoopRuntime host;
+    CoopRuntime client;
+    CoopRuntime client2;
+    auto host_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto guest_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto observer_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    host_bridge->SetLocalSnapshot({});
+    guest_bridge->SetLocalSnapshot({});
+    observer_bridge->SetLocalSnapshot({});
+    host.Initialize(host_bridge);
+    client.Initialize(guest_bridge);
+    client2.Initialize(observer_bridge);
+    host.SetRelayEndpoint(relay_host, relay_port);
+
+    // Direct address deliberately unusable: the client can only arrive through the relay.
+    CHECK(host.HostSession("RelayHost", {203, 0, 113, 7}, 0));
+    CHECK(host.Session().InviteCode().empty());
+    for (int i = 0; i < 300 && host.RelayStatus() != ivcoop::net::RelayStatus::Ready; ++i) {
+        host.TickMainThread();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(host.RelayStatus() == ivcoop::net::RelayStatus::Ready);
+    const std::string invite = host.Session().InviteCode();
+    const auto decoded = protocol::DecodeInviteCode(invite);
+    CHECK(decoded.has_value());
+    if (!decoded) return;
+    const auto& ip = decoded->ipv4;
+    CHECK(std::to_string(ip[0]) + "." + std::to_string(ip[1]) + "." + std::to_string(ip[2]) + "." +
+          std::to_string(ip[3]) == relay_host);
+    CHECK(decoded->port == relay_port); // single-port relay: invite points at the relay itself
+
+    // Two players behind the same relay port must still be distinct ENet peers.
+    CHECK(client.JoinByInviteCode(invite, "RelayGuest"));
+    CHECK(client2.JoinByInviteCode(invite, "RelayGuest2"));
+    bool connected = false;
+    for (int i = 0; i < 600 && !connected; ++i) {
+        host.TickMainThread();
+        client.TickMainThread();
+        client2.TickMainThread();
+        connected = client.Session().State() == ConnectionState::Connected &&
+                    client2.Session().State() == ConnectionState::Connected &&
+                    client.Session().ConnectedPlayerCount() == 3 && client2.Session().ConnectedPlayerCount() == 3;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(connected);
+    CHECK(host.Session().ConnectedPlayerCount() == 3);
+    CHECK(client.Session().LocalPlayerId() != client2.Session().LocalPlayerId());
+    protocol::WorldEntityState pedestrian;
+    pedestrian.id = 9;
+    pedestrian.model = 0x12345678;
+    pedestrian.position.x = 10.0f;
+    protocol::WorldEntityState car;
+    car.id = 10;
+    car.kind = protocol::WorldEntityKind::Vehicle;
+    car.model = 0x87654321;
+    car.position.x = 12.0f;
+    host_bridge->world_entities = {pedestrian, car};
+    const auto sync = [&](const auto& condition) {
+        for (int i = 0; i < 300; ++i) {
+            host.TickMainThread();
+            client.TickMainThread();
+            client2.TickMainThread();
+            if (condition()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    CHECK(sync([&] { return guest_bridge->mirrored.size() == 2 && observer_bridge->mirrored.size() == 2; }));
+    host_bridge->world_entities = {pedestrian};
+    CHECK(sync([&] {
+        return !guest_bridge->mirrored.count(car.id) && !observer_bridge->mirrored.count(car.id) &&
+               guest_bridge->mirrored.count(pedestrian.id) && observer_bridge->mirrored.count(pedestrian.id);
+    }));
+    client2.Shutdown();
+    client.Shutdown();
+    host.Shutdown();
+}
+
+std::string ReadEnv(const char* name) {
+#ifdef _WIN32
+    char* value = nullptr;
+    size_t size = 0;
+    std::string out;
+    if (_dupenv_s(&value, &size, name) == 0 && value) out = value;
+    std::free(value);
+    return out;
+#else
+    const char* value = std::getenv(name);
+    return value ? value : "";
+#endif
+}
+
+void TestRemoteClock() {
+    ivcoop::net::RemoteClock clock;
+    // Sender sends every 33 ms (its own clock starts at 500000); arrivals jitter by 0..60 ms.
+    const int jitter[] = {40, 5, 60, 12, 0, 55, 30, 8, 47, 20, 3, 58};
+    uint64_t previous = 0;
+    for (int i = 0; i < 12; ++i) {
+        const uint64_t sent = 500000 + 33ull * i;
+        const uint64_t arrived = 9000 + 33ull * i + jitter[i];
+        const uint64_t local = clock.ToLocal(sent, arrived);
+        CHECK(local <= arrived);            // never in the future
+        if (i >= 5) CHECK(local - previous >= 33 && local - previous <= 34); // sender's spacing (+0.5% creep)
+        previous = local;
+    }
+    // Duplicate/late packet does not move the clock; restart of the sender clock re-syncs.
+    CHECK(clock.ToLocal(500000 + 33 * 3, 9500) < previous);
+    const uint64_t resync = clock.ToLocal(100, 10000);
+    CHECK(resync == 10000);
+    // No sender timestamp: arrival time, strictly increasing.
+    ivcoop::net::RemoteClock legacy;
+    CHECK(legacy.ToLocal(0, 50) == 50);
+    CHECK(legacy.ToLocal(0, 50) == 51);
+}
+
+void TestSharedWorldBasics() {
+    using namespace ivcoop::client;
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using ivcoop::features::session::ConnectionState;
+
+    // Codec: round trip + range validation.
+    WorldEnvironmentMsg env{21, 45, 4};
+    const auto bytes = EncodeWorldEnvironment(env);
+    PacketHeader hdr{};
+    const uint8_t* payload = nullptr;
+    size_t size = 0;
+    CHECK(UnframePacket(bytes, hdr, payload, size));
+    CHECK(hdr.type == PacketType::WorldEnvironmentSync);
+    WorldEnvironmentMsg decoded;
+    CHECK(DecodeWorldEnvironment(payload, size, decoded));
+    CHECK(decoded.hour == 21 && decoded.minute == 45 && decoded.weather == 4);
+    const auto bad = EncodeWorldEnvironment({25, 0, 0});
+    CHECK(UnframePacket(bad, hdr, payload, size));
+    CHECK(!DecodeWorldEnvironment(payload, size, decoded));
+
+    // EpisodeGuard: weapons come from data/episodes/*.json.
+    ivcoop::game::EpisodeGuard guard;
+    guard.SetActiveEpisode(Episode::IV);
+    CHECK(guard.IsWeaponAllowed(0));    // unarmed
+    CHECK(guard.IsWeaponAllowed(15));   // M4
+    CHECK(!guard.IsWeaponAllowed(21));  // TLAD/TBoGT grenade launcher
+    CHECK(!guard.IsWeaponAllowed(999));
+    guard.SetActiveEpisode(Episode::TLAD);
+    CHECK(guard.IsWeaponAllowed(27));   // Automatic 9mm
+    CHECK(!guard.IsWeaponAllowed(29));  // .44 is TBoGT-only
+    guard.SetActiveEpisode(Episode::TBoGT);
+    CHECK(guard.IsWeaponAllowed(29));
+    CHECK(guard.IsWeaponAllowed(41));   // parachute (WEAPON_PARACHUTE alias)
+
+    // Vehicles: any model syncs (by hash), not only the manifest taxis.
+    CHECK(ivcoop::game::EpisodeGuard::IsVehicleHashIdentifier("#1A2B3C4D"));
+    CHECK(!ivcoop::game::EpisodeGuard::IsVehicleHashIdentifier("#1a2b3c4d"));
+    CHECK(!ivcoop::game::EpisodeGuard::IsVehicleHashIdentifier("#1A2B3C4"));
+    CHECK(!ivcoop::game::EpisodeGuard::IsVehicleHashIdentifier("SULTAN"));
+    CHECK(guard.IsVehicleModelSyncable("#DEADBEEF"));
+    CHECK(guard.IsVehicleModelSyncable("TAXI"));
+    CHECK(!guard.IsVehicleModelSyncable("SULTAN")); // names only for manifest models
+    guard.SetActiveEpisode(Episode::Unknown);
+    CHECK(!guard.IsVehicleModelSyncable("#DEADBEEF"));
+
+    // Loopback: clock/weather flow host -> client only; weapon + blip identity reach both sides.
+    auto host_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto client_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    host_bridge->local_environment = env;
+    client_bridge->local_environment = WorldEnvironmentMsg{6, 0, 1}; // must never be sent
+    PlayerSnapshotMsg host_snap;
+    host_snap.weapon_id = 15;
+    host_bridge->SetLocalSnapshot(host_snap);
+    host_bridge->spawn_point = SpawnPointMsg{{-120.5f, 940.25f, 14.75f}, 1.5f, 7, 0xABCDu};
+    client_bridge->spawn_point = SpawnPointMsg{{1.0f, 2.0f, 3.0f}, 0.0f, 0, 0}; // a client never sends one
+    PlayerSnapshotMsg client_snap;
+    client_snap.weapon_id = 7;
+    client_bridge->SetLocalSnapshot(client_snap);
+
+    CoopRuntime host;
+    CoopRuntime client;
+    host.Initialize(host_bridge);
+    client.Initialize(client_bridge);
+    CHECK(host.HostSession("NikoHost", {127, 0, 0, 1}, 0, 5150u));
+    CHECK(client.JoinByInviteCode(host.Session().InviteCode(), "Roman"));
+    bool synced = false;
+    for (int i = 0; i < 400 && !synced; ++i) {
+        host.TickMainThread();
+        client.TickMainThread();
+        synced = client_bridge->applied_environment.has_value() &&
+                 client_bridge->weapons.count(0) && client_bridge->weapons[0] == 15 &&
+                 host_bridge->weapons.count(1) && host_bridge->weapons[1] == 7 &&
+                 client_bridge->identities.count(0) && host_bridge->identities.count(1) &&
+                 client_bridge->teleport_calls >= 3;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(synced);
+    CHECK(client.Session().State() == ConnectionState::Connected);
+    if (client_bridge->applied_environment) {
+        CHECK(client_bridge->applied_environment->hour == 21);
+        CHECK(client_bridge->applied_environment->weather == 4);
+    }
+    CHECK(host_bridge->apply_environment_count == 0); // no echo back to the host
+    // Newcomer spawns next to the host exactly once (multi-tick teleport, then stops).
+    CHECK(client_bridge->teleported_to.has_value());
+    if (client_bridge->teleported_to) {
+        CHECK(Near(client_bridge->teleported_to->position.x, -120.5f));
+        CHECK(Near(client_bridge->teleported_to->position.z, 14.75f));
+        CHECK(client_bridge->teleported_to->interior == 7 && client_bridge->teleported_to->room_key == 0xABCDu);
+    }
+    for (int i = 0; i < 20; ++i) {
+        host.TickMainThread();
+        client.TickMainThread();
+    }
+    CHECK(client_bridge->teleport_calls == 3);
+    CHECK(host_bridge->teleport_calls == 0);
+    CHECK(client_bridge->identities[0].first == "NikoHost" && client_bridge->identities[0].second == 0);
+    CHECK(host_bridge->identities[1].first == "Roman" && host_bridge->identities[1].second == 1);
+
+    // A non-taxi vehicle driven by the client reaches the host (previously only TAXI/TAXI2 synced).
+    const EntityNetId sports_car = (EntityNetId{1} << 24) | 1;
+    client_bridge->local_vehicle.vehicle_net_id = sports_car;
+    client_bridge->local_vehicle.model_name = "#DEADBEEF";
+    client_bridge->local_vehicle.position = {50.0f, 60.0f, 7.0f};
+    client_bridge->local_seat = int8_t{0};
+    for (int i = 0; i < 300 && host_bridge->last_vehicle_transform != sports_car; ++i) {
+        host.TickMainThread();
+        client.TickMainThread();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(host_bridge->last_vehicle_transform == sports_car);
+    CHECK(host_bridge->last_vehicle_model == "#DEADBEEF");
+
+    client.Disconnect();
+    CHECK(client_bridge->release_environment_count == 1);
+    host.Shutdown();
+}
+
+void TestFriendlyFire() {
+    using namespace ivcoop::client;
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using ivcoop::features::session::ConnectionState;
+
+    // Codec + validation.
+    const auto bytes = EncodePlayerDamageEvent({1, 0, 35, 15});
+    PacketHeader hdr{};
+    const uint8_t* payload = nullptr;
+    size_t size = 0;
+    CHECK(UnframePacket(bytes, hdr, payload, size));
+    PlayerDamageEventMsg decoded;
+    CHECK(DecodePlayerDamageEvent(payload, size, decoded));
+    CHECK(decoded.attacker_id == 1 && decoded.target_id == 0 && decoded.amount == 35 && decoded.weapon_id == 15);
+    for (const auto& bad : {PlayerDamageEventMsg{1, 1, 10, 0}, PlayerDamageEventMsg{1, 0, 0, 0},
+                            PlayerDamageEventMsg{1, 0, 5000, 0}, PlayerDamageEventMsg{9, 0, 10, 0}}) {
+        const auto framed = EncodePlayerDamageEvent(bad);
+        CHECK(UnframePacket(framed, hdr, payload, size));
+        CHECK(!DecodePlayerDamageEvent(payload, size, decoded));
+    }
+
+    auto host_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto client_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    host_bridge->SetLocalSnapshot({});
+    client_bridge->SetLocalSnapshot({});
+    CoopRuntime host;
+    CoopRuntime client;
+    host.Initialize(host_bridge);
+    client.Initialize(client_bridge);
+    CHECK(host.HostSession("Host", {127, 0, 0, 1}, 0, 9090u));
+    CHECK(client.JoinByInviteCode(host.Session().InviteCode(), "Guest"));
+    const auto pump = [&](int ticks, const auto& done) {
+        for (int i = 0; i < ticks && !done(); ++i) {
+            host.TickMainThread();
+            client.TickMainThread();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    pump(300, [&] { return client.Session().State() == ConnectionState::Connected &&
+                           client.Players().GetRemotePlayer(0).has_value() && host.Players().GetRemotePlayer(1).has_value(); });
+    CHECK(client.Session().State() == ConnectionState::Connected);
+
+    // Off by default: hits are not reported.
+    CHECK(!host_bridge->friendly_fire && !client_bridge->friendly_fire);
+    client_bridge->pending_damage[0] = 40;
+    pump(30, [] { return false; });
+    CHECK(host_bridge->applied_damage.empty());
+
+    // Host turns it on: rule reaches the client; hits now land on the other side only.
+    CHECK(!client.ToggleFriendlyFire()); // clients cannot change host rules
+    CHECK(host.ToggleFriendlyFire());
+    pump(200, [&] { return client_bridge->friendly_fire; });
+    CHECK(host_bridge->friendly_fire && client_bridge->friendly_fire);
+    CHECK(client.Session().Rules().friendly_fire);
+    client_bridge->pending_damage[0] = 30;   // client shoots the host
+    host_bridge->pending_damage[1] = 25;     // host shoots the client
+    pump(300, [&] { return !host_bridge->applied_damage.empty() && !client_bridge->applied_damage.empty(); });
+    CHECK(host_bridge->applied_damage == std::vector<uint32_t>{30});
+    CHECK(client_bridge->applied_damage == std::vector<uint32_t>{25});
+    pump(30, [] { return false; });
+    CHECK(host_bridge->applied_damage.size() == 1 && client_bridge->applied_damage.size() == 1); // no echo
+
+    client.Shutdown();
+    host.Shutdown();
+}
+
+void TestRevive() {
+    using namespace ivcoop::client;
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using ivcoop::features::session::ConnectionState;
+
+    auto host_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto client_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    PlayerSnapshotMsg host_snap;
+    host_snap.position = {100.0f, 200.0f, 10.0f};
+    host_snap.heading_rad = 0.0f; // facing north: "right" is +X
+    host_bridge->SetLocalSnapshot(host_snap);
+    PlayerSnapshotMsg client_snap;
+    client_snap.position = {400.0f, 200.0f, 10.0f};
+    client_bridge->SetLocalSnapshot(client_snap);
+    CoopRuntime host;
+    CoopRuntime client;
+    host.Initialize(host_bridge);
+    client.Initialize(client_bridge);
+    CHECK(host.HostSession("Host", {127, 0, 0, 1}, 0, 7070u));
+    CHECK(client.JoinByInviteCode(host.Session().InviteCode(), "Guest"));
+    const auto pump = [&](int ticks, const auto& done) {
+        for (int i = 0; i < ticks && !done(); ++i) {
+            host.TickMainThread();
+            client.TickMainThread();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    pump(300, [&] {
+        const auto partner = client.Players().GetRemotePlayer(0);
+        return client.Session().State() == ConnectionState::Connected && partner && partner->spawned &&
+               Near(partner->position.x, 100.0f);
+    });
+    CHECK(client.Session().Rules().auto_revive); // on by default
+
+    // Respawn safety net points next to the partner even before anyone goes down.
+    pump(150, [&] { return client_bridge->respawn_fallback.has_value(); });
+    CHECK(client_bridge->respawn_fallback.has_value());
+
+    // Going down: revived ~2 m to the right of the host, after a multi-tick sequence.
+    client_bridge->down = true;
+    pump(100, [&] { return !client_bridge->down; });
+    CHECK(!client_bridge->down);
+    CHECK(client_bridge->revive_calls == 3);
+    CHECK(client_bridge->revive_near.has_value());
+    if (client_bridge->revive_near) {
+        CHECK(Near(client_bridge->revive_near->x, 102.0f, 0.05f));
+        CHECK(Near(client_bridge->revive_near->y, 200.0f, 0.05f));
+    }
+    CHECK(host_bridge->revive_calls == 0);
+
+    // Host turns it off: no revive, and the normal hospital respawn is restored.
+    CHECK(!client.ToggleAutoRevive());
+    CHECK(host.ToggleAutoRevive());
+    pump(200, [&] { return !client.Session().Rules().auto_revive; });
+    CHECK(!client.Session().Rules().auto_revive);
+    const int updates = client_bridge->fallback_updates;
+    pump(150, [&] { return client_bridge->fallback_updates > updates; });
+    CHECK(!client_bridge->respawn_fallback.has_value());
+    client_bridge->down = true;
+    pump(30, [] { return false; });
+    CHECK(client_bridge->revive_calls == 3);
+
+    client.Shutdown();
+    host.Shutdown();
+}
+
+void TestCombatAndPoliceSync() {
+    using namespace ivcoop::client;
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using ivcoop::features::session::ConnectionState;
+
+    const auto bytes = EncodeWantedLevel({2, 5});
+    PacketHeader hdr{};
+    const uint8_t* payload = nullptr;
+    size_t size = 0;
+    CHECK(UnframePacket(bytes, hdr, payload, size) && hdr.type == PacketType::WorldWantedSync);
+    WantedLevelMsg decoded;
+    CHECK(DecodeWantedLevel(payload, size, decoded) && decoded.player_id == 2 && decoded.level == 5);
+    const auto bad = EncodeWantedLevel({1, 7});
+    CHECK(UnframePacket(bad, hdr, payload, size) && !DecodeWantedLevel(payload, size, decoded));
+
+    auto host_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto client_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    PlayerSnapshotMsg host_snap;
+    host_snap.anim_flags = PlayerAnimFlag::Aiming;
+    host_snap.pitch_rad = 0.25f;
+    host_snap.weapon_id = 15;
+    host_bridge->SetLocalSnapshot(host_snap);
+    client_bridge->SetLocalSnapshot({});
+    CoopRuntime host;
+    CoopRuntime client;
+    host.Initialize(host_bridge);
+    client.Initialize(client_bridge);
+    CHECK(host.HostSession("Host", {127, 0, 0, 1}, 0, 6060u));
+    CHECK(client.JoinByInviteCode(host.Session().InviteCode(), "Guest"));
+    const auto pump = [&](int ticks, const auto& done) {
+        for (int i = 0; i < ticks && !done(); ++i) {
+            host.TickMainThread();
+            client.TickMainThread();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+
+    // Aim: the host aims; the client's replica of the host aims with the same pitch.
+    pump(300, [&] { return client_bridge->aim.count(0) && client_bridge->aim[0].first; });
+    CHECK(client.Session().State() == ConnectionState::Connected);
+    CHECK(client_bridge->aim.count(0) && client_bridge->aim[0].first && Near(client_bridge->aim[0].second, 0.25f));
+    PlayerSnapshotMsg guest_aim;
+    guest_aim.anim_flags = PlayerAnimFlag::Aiming | PlayerAnimFlag::Moving;
+    guest_aim.pitch_rad = -0.22f;
+    guest_aim.weapon_id = 15;
+    client_bridge->SetLocalSnapshot(guest_aim);
+    const auto guest_id = client.Session().LocalPlayerId();
+    pump(300, [&] { return host_bridge->aim.count(guest_id) && host_bridge->aim[guest_id].first; });
+    CHECK(host_bridge->aim.count(guest_id) && host_bridge->aim[guest_id].first && Near(host_bridge->aim[guest_id].second, -0.22f));
+
+    // Vehicle extras: siren, horn, damage and radio of the client's car reach the host's replica.
+    const EntityNetId car = (EntityNetId{1} << 24) | 1;
+    client_bridge->local_vehicle.vehicle_net_id = car;
+    client_bridge->local_vehicle.model_name = "#DEADBEEF";
+    client_bridge->local_vehicle.siren_on = true;
+    client_bridge->local_vehicle.horn_on = true;
+    client_bridge->local_vehicle.radio_station = 7;
+    client_bridge->local_vehicle.body_health = 650.0f;
+    client_bridge->local_vehicle.engine_health = 400.0f;
+    client_bridge->local_vehicle.lights = VehicleLight::Headlights | VehicleLight::TaxiLight;
+    client_bridge->local_vehicle.doors_open = 0b000001;     // driver door open
+    client_bridge->local_vehicle.doors_damaged = 0b010000;  // hood broken
+    client_bridge->local_vehicle.windows_broken = 0b000011; // front side windows smashed
+    client_bridge->local_seat = int8_t{0};
+    pump(300, [&] { return host_bridge->vehicle_extras.count(car) && host_bridge->vehicle_extras[car].radio == 7; });
+    CHECK(host_bridge->vehicle_extras.count(car));
+    if (host_bridge->vehicle_extras.count(car)) {
+        const auto& extras = host_bridge->vehicle_extras[car];
+        CHECK(extras.siren && extras.horn && extras.radio == 7 && Near(extras.body, 650.0f) && Near(extras.engine, 400.0f));
+    }
+    // Headlights and taxi light reach the host's replica.
+    CHECK(host_bridge->vehicle_lights.count(car) && host_bridge->vehicle_lights[car] == VehicleLight::Mask);
+    // Doors and windows of the client's car reach the host's replica.
+    CHECK(host_bridge->bodywork.count(car));
+    if (host_bridge->bodywork.count(car)) {
+        const auto& body = host_bridge->bodywork[car];
+        CHECK(body.open == 0b000001 && body.damaged == 0b010000 && body.windows == 0b000011);
+    }
+    client_bridge->local_vehicle.doors_open = 0; // driver shuts the door: the replica follows
+    pump(300, [&] { return host_bridge->bodywork.count(car) && host_bridge->bodywork[car].open == 0; });
+    CHECK(host_bridge->bodywork.count(car) && host_bridge->bodywork[car].open == 0);
+    // Drive-by: the flag and the aim pitch reach the host's replica of the seated guest.
+    PlayerSnapshotMsg guest_driveby;
+    guest_driveby.anim_flags = PlayerAnimFlag::InVehicle | PlayerAnimFlag::DriveBy;
+    guest_driveby.pitch_rad = 0.1f;
+    guest_driveby.weapon_id = 12; // micro SMG
+    guest_driveby.vehicle_net_id = car;
+    guest_driveby.seat_index = 0;
+    client_bridge->SetLocalSnapshot(guest_driveby);
+    pump(300, [&] { return host_bridge->last_flags.count(guest_id) && (host_bridge->last_flags[guest_id] & PlayerAnimFlag::DriveBy); });
+    CHECK(host_bridge->last_flags.count(guest_id) && (host_bridge->last_flags[guest_id] & PlayerAnimFlag::DriveBy) != 0);
+    CHECK(host_bridge->aim.count(guest_id) && Near(host_bridge->aim[guest_id].second, 0.1f));
+    // Reload: the flag reaches the host's replica of the guest on foot.
+    PlayerSnapshotMsg guest_reload;
+    guest_reload.anim_flags = PlayerAnimFlag::Reloading;
+    guest_reload.weapon_id = 15;
+    client_bridge->SetLocalSnapshot(guest_reload);
+    pump(300, [&] { return host_bridge->last_flags.count(guest_id) && (host_bridge->last_flags[guest_id] & PlayerAnimFlag::Reloading); });
+    CHECK(host_bridge->last_flags.count(guest_id) && (host_bridge->last_flags[guest_id] & PlayerAnimFlag::Reloading) != 0);
+    client_bridge->SetLocalSnapshot({});
+    client_bridge->local_seat = int8_t{-1};
+
+    // Wanted: a crime on the client raises the whole session (via the host)...
+    pump(100, [] { return false; }); // let the client learn the session level (0)
+    client_bridge->wanted = 3;
+    pump(300, [&] { return host_bridge->wanted == 3; });
+    CHECK(host_bridge->wanted == 3);
+    // ...escaping alone does not clear it while the host is still wanted...
+    client_bridge->wanted = 1;
+    pump(400, [&] { return client_bridge->wanted == 3; });
+    CHECK(client_bridge->wanted == 3);
+    CHECK(host_bridge->wanted == 3); // a lower client level never lowers the host
+    // ...and the session clears when the host shakes the cops.
+    host_bridge->wanted = 0;
+    pump(300, [&] { return client_bridge->wanted == 0; });
+    CHECK(client_bridge->wanted == 0);
+    const int host_applies = host_bridge->wanted_applies;
+    const int client_applies = client_bridge->wanted_applies;
+    pump(250, [] { return false; }); // settled: no ping-pong
+    CHECK(host_bridge->wanted_applies == host_applies && client_bridge->wanted_applies == client_applies);
+    CHECK(host_bridge->wanted == 0 && client_bridge->wanted == 0);
+
+    client.Shutdown();
+    host.Shutdown();
+}
+
+void TestReplicaMotion() {
+    using ivcoop::game::CorrectReplicaMotion;
+    using ivcoop::game::CorrectReplicaSpeed;
+    using ivcoop::game::NeedsNewPedTarget;
+    using ivcoop::game::MatchGroundVehicleHeading;
+    using ivcoop::game::VehicleForward;
+    const auto step = CorrectReplicaMotion({}, {}, {3.0f, 0.0f, 0.0f}, {0, 0, 0.7071f, 0.7071f}, 1.0f / 60);
+    CHECK(step.move && step.rotate && step.position.x > 0.0f && step.position.x < 0.5f);
+    CHECK(step.rotation.z > 0.0f && step.rotation.z < 0.2f);
+    const auto next = CorrectReplicaMotion(step.position, step.rotation, {3.0f, 0.0f, 0.0f}, {}, 1.0f / 60);
+    CHECK(next.position.x > step.position.x && next.position.x < 3.0f);
+    const auto teleport = CorrectReplicaMotion({}, {}, {100.0f, 0, 0}, {}, 1.0f / 60);
+    CHECK(teleport.move && teleport.snap && Near(teleport.position.x, 100.0f));
+    CHECK(!CorrectReplicaMotion({}, {}, {0.05f, 0, 0}, {0, 0, 0, -1}, 1.0f / 60).rotate);
+    CHECK(Near(CorrectReplicaSpeed(8.0f, 8.0f, 1.5f, 1.0f / 60, false), 8.3f));
+    CHECK(Near(CorrectReplicaSpeed(-5.0f, -5.0f, -1.5f, 1.0f / 60, false), -5.3f));
+    CHECK(Near(CorrectReplicaSpeed(8.0f, 0.0f, 1.5f, 1.0f / 60, false), 7.7f));
+    CHECK(Near(CorrectReplicaSpeed(8.0f, 0.0f, 0.0f, 1.0f / 60, true), 0.0f));
+    const ivcoop::common::Quat on_slope{0.173648f, 0, 0, 0.984808f};
+    const auto corner = MatchGroundVehicleHeading(on_slope, {0, 0, 0.707107f, 0.707107f});
+    CHECK(VehicleForward(corner).x < -0.9f && Near(VehicleForward(corner).z, VehicleForward(on_slope).z));
+
+    CHECK(!NeedsNewPedTarget({}, {5, 0, 0}, {8, 0, 0}, {5, 0, 0}));
+    CHECK(NeedsNewPedTarget({4.2f, 0, 0}, {5, 0, 0}, {9, 0, 0}, {5, 0, 0}));
+    CHECK(NeedsNewPedTarget({}, {5, 0, 0}, {5, 3, 0}, {4, 3, 0}));
+    CHECK(NeedsNewPedTarget({}, {5, 0, 0}, {-5, 0, 0}, {-5, 0, 0}));
+
+    ivcoop::features::player_sync::PlayerSyncService sender;
+    CHECK(sender.ShouldSendLocalSnapshot(100));
+    CHECK(!sender.ShouldSendLocalSnapshot(120));
+    CHECK(sender.ShouldSendLocalSnapshot(140));
+    CHECK(!sender.ShouldSendLocalSnapshot(160));
+    CHECK(sender.ShouldSendLocalSnapshot(180));
+    CHECK(sender.ShouldSendLocalSnapshot(200));
+    CHECK(sender.ShouldSendLocalSnapshot(1000));
+    CHECK(!sender.ShouldSendLocalSnapshot(1001));
+}
+
+void TestHostWorldMirror() {
+    using namespace ivcoop::client;
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using ivcoop::features::world_sync::WorldSyncService;
+    using ivcoop::features::session::ConnectionState;
+
+    // Codec.
+    WorldEntityState car;
+    car.id = 7;
+    car.kind = WorldEntityKind::Vehicle;
+    car.flags = WorldEntityFlag::Siren;
+    car.model = 0x1234ABCD;
+    car.position = {10.0f, 20.0f, 5.0f};
+    car.rotation = {0.0f, 0.0f, 0.7071f, 0.7071f};
+    WorldEntityState cop;
+    cop.id = 8;
+    cop.model = 0x0BADC0DE;
+    cop.position = {10.0f, 20.0f, 5.0f};
+    cop.vehicle_id = 7;
+    cop.seat = 0;
+    cop.ped_type = 6;
+    WorldEntityBatchMsg batch{123456, {car, cop}};
+    const auto bytes = EncodeWorldEntityBatch(batch);
+    PacketHeader hdr{};
+    const uint8_t* payload = nullptr;
+    size_t size = 0;
+    CHECK(UnframePacket(bytes, hdr, payload, size) && hdr.type == PacketType::WorldPedBatch);
+    WorldEntityBatchMsg decoded;
+    CHECK(DecodeWorldEntityBatch(payload, size, decoded));
+    CHECK(decoded.timestamp_ms == 123456 && decoded.entities.size() == 2);
+    if (decoded.entities.size() == 2) {
+        CHECK(decoded.entities[0].kind == WorldEntityKind::Vehicle && decoded.entities[0].flags == WorldEntityFlag::Siren);
+        CHECK(Near(decoded.entities[0].rotation.w, 0.7071f));
+        CHECK(decoded.entities[1].vehicle_id == 7 && decoded.entities[1].seat == 0 && decoded.entities[1].ped_type == 6);
+    }
+    WorldEntityBatchMsg invalid{1, {cop}};
+    invalid.entities[0].id = 0;
+    const auto bad = EncodeWorldEntityBatch(invalid);
+    CHECK(UnframePacket(bad, hdr, payload, size) && !DecodeWorldEntityBatch(payload, size, decoded));
+
+    const auto roster_bytes = EncodeWorldRoster({1000, {7, 9}});
+    WorldRosterMsg roster;
+    CHECK(UnframePacket(roster_bytes, hdr, payload, size) && hdr.type == PacketType::WorldRoster);
+    CHECK(DecodeWorldRoster(payload, size, roster) && roster.timestamp_ms == 1000 && roster.ids.size() == 2);
+    const auto duplicate_roster = EncodeWorldRoster({1000, {9, 9}});
+    CHECK(UnframePacket(duplicate_roster, hdr, payload, size) && !DecodeWorldRoster(payload, size, roster));
+
+    // Service: packet loss does not change membership, and pose updates cannot resurrect a removed ID.
+    WorldSyncService service;
+    WorldEntityState walker = cop;
+    walker.id = 9;
+    walker.vehicle_id = 0;
+    walker.position = {0.0f, 0.0f, 0.0f};
+    service.ApplyBatch({1000, {walker}}, 5000);
+    CHECK(service.Current().empty());
+    CHECK(service.ApplyRoster({1000, {9}}).empty());
+    service.ApplyBatch({1000, {walker}}, 5000);
+    walker.position = {10.0f, 0.0f, 0.0f};
+    service.ApplyBatch({1100, {walker}}, 5100);
+    service.UpdateInterpolation(5250, 200); // render time 5050: halfway
+    const auto current = service.Current();
+    CHECK(current.size() == 1 && Near(current[0].position.x, 5.0f, 0.01f));
+    service.ApplyBatch({10000, {}}, 14000);
+    CHECK(service.Size() == 1);
+    CHECK(service.ApplyRoster({11000, {}}) == std::vector<uint16_t>{9});
+    service.ApplyBatch({10999, {walker}}, 15000);
+    service.ApplyBatch({11100, {walker}}, 15100);
+    CHECK(service.Current().empty());
+    WorldEntityState far_car = car;
+    far_car.id = 20;
+    far_car.position = {500.0f, 500.0f, 0.0f};
+    WorldEntityState driver = cop;
+    driver.id = 21;
+    driver.vehicle_id = 20;
+    driver.position = {5.0f, 0.0f, 0.0f}; // reported near, sitting in a car still listed far away
+    const auto selected = WorldSyncService::SelectFor({car, far_car, driver}, {0.0f, 0.0f, 0.0f}, 100.0f, 10);
+    CHECK(selected.size() == 3); // car(7) near, driver(21) near, and car 20 pulled in for the driver
+    CHECK(WorldSyncService::SelectFor({car, far_car}, {0.0f, 0.0f, 0.0f}, 100.0f, 10).size() == 1);
+
+    // Loopback: the guests use only the population sent in the host's roster.
+    auto host_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto client_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    PlayerSnapshotMsg host_snap;
+    host_snap.position = {0.0f, 0.0f, 0.0f};
+    host_bridge->SetLocalSnapshot(host_snap);
+    PlayerSnapshotMsg client_snap;
+    client_snap.position = {20.0f, 0.0f, 0.0f};
+    client_bridge->SetLocalSnapshot(client_snap);
+    WorldEntityState traffic = car;
+    traffic.position = {30.0f, 5.0f, 0.0f};
+    WorldEntityState pedestrian = walker;
+    pedestrian.id = 9;
+    pedestrian.position = {25.0f, -5.0f, 0.0f};
+    CoopRuntime host;
+    CoopRuntime client;
+    host.Initialize(host_bridge);
+    client.Initialize(client_bridge);
+    CHECK(host.HostSession("Host", {127, 0, 0, 1}, 0, 5050u));
+    CHECK(client.JoinByInviteCode(host.Session().InviteCode(), "Guest"));
+    const auto pump = [&](int ticks, const auto& done) {
+        for (int i = 0; i < ticks && !done(); ++i) {
+            host.TickMainThread();
+            client.TickMainThread();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    pump(400, [&] { return client.Session().State() == ConnectionState::Connected; });
+    CHECK(client.Session().State() == ConnectionState::Connected);
+    pump(200, [&] { return client.IsMirroringHostWorld(); });
+    CHECK(client.IsMirroringHostWorld() && client_bridge->mirror && client_bridge->mirrored.empty());
+    host_bridge->world_entities = {traffic, pedestrian};
+    for (uint16_t id = 40; id < 64; ++id) {
+        auto additional = pedestrian;
+        additional.id = id;
+        additional.position.y = static_cast<float>(id - 40);
+        host_bridge->world_entities.push_back(additional);
+    }
+    pump(400, [&] { return client_bridge->mirrored.size() == 26; });
+    CHECK(client.IsMirroringHostWorld() && client_bridge->mirror);
+    CHECK(client_bridge->mirrored.size() == 26 && client_bridge->mirrored.count(7) && client_bridge->mirrored.count(9));
+    CHECK(host_bridge->last_focus.size() == 1); // close players share the same discovery area
+    CHECK(host_bridge->mirrored.empty());       // the host never mirrors anything
+    const auto active_world = host_bridge->world_entities;
+    host_bridge->world_paused = true;
+    host_bridge->world_entities.clear();
+    pump(175, [] { return false; });
+    CHECK(client.IsMirroringHostWorld() && client_bridge->mirrored.count(7) && client_bridge->mirrored.count(9));
+    host_bridge->world_entities = active_world;
+    host_bridge->world_paused = false;
+
+    // A nearby observer already has the traffic copy before the guest takes the wheel.
+    auto observer_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    observer_bridge->SetLocalSnapshot(client_snap);
+    CoopRuntime observer;
+    observer.Initialize(observer_bridge);
+    CHECK(observer.JoinByInviteCode(host.Session().InviteCode(), "Observer"));
+    pump(400, [&] {
+        observer.TickMainThread();
+        return observer_bridge->mirrored.count(traffic.id) != 0;
+    });
+    CHECK(observer_bridge->mirrored.count(traffic.id));
+    const auto canonical_id = WorldVehicleNetId(traffic.id);
+    CHECK(WorldVehicleId(canonical_id) == traffic.id);
+    CHECK(WorldVehicleId(0x01000007u) == 0);
+    CHECK(WorldVehicleId(0x80010007u) == 0);
+    client_bridge->local_vehicle.vehicle_net_id = WorldVehicleNetId(1000);
+    client_bridge->local_vehicle.model_name = "#1234ABCD";
+    client_bridge->local_vehicle.position = traffic.position;
+    client_bridge->local_vehicle.airborne = true;
+    client_bridge->local_seat = int8_t{0};
+    pump(400, [&] { observer.TickMainThread(); return client_bridge->local_leave_count != 0; });
+    CHECK(client_bridge->local_leave_count == 1 && host_bridge->bound_world_vehicle == 0);
+    client_bridge->local_seat = int8_t{-1};
+    pump(8, [&] { observer.TickMainThread(); return false; });
+    client_bridge->local_vehicle.vehicle_net_id = canonical_id;
+    client_bridge->local_seat = int8_t{0};
+    pump(400, [&] {
+        observer.TickMainThread();
+        return host_bridge->last_vehicle_transform == canonical_id && observer_bridge->last_vehicle_transform == canonical_id;
+    });
+    CHECK(host_bridge->bound_world_vehicle == canonical_id && host_bridge->last_vehicle_transform == canonical_id);
+    CHECK(observer_bridge->bound_world_vehicle == canonical_id && observer_bridge->last_vehicle_transform == canonical_id);
+    CHECK(observer_bridge->last_vehicle_airborne);
+    CHECK(!observer_bridge->mirrored.count(traffic.id));
+    client_bridge->local_vehicle.model_name = "#5678ABCD";
+    pump(15, [&] { observer.TickMainThread(); return false; });
+    CHECK(host_bridge->last_vehicle_model == "#1234ABCD" && observer_bridge->last_vehicle_model == "#1234ABCD");
+    // An incomplete seat read is not an exit, and stale ambient traffic remains suppressed.
+    client_bridge->local_seat.reset();
+    pump(20, [&] { observer.TickMainThread(); return false; });
+    CHECK(!observer_bridge->mirrored.count(traffic.id));
+    client_bridge->local_seat = int8_t{-1};
+    pump(400, [&] { observer.TickMainThread(); return observer_bridge->mirrored.count(traffic.id) != 0; });
+    CHECK(observer_bridge->mirrored.count(traffic.id));
+    observer.Shutdown();
+
+    // The host removes the car from the roster.
+    host_bridge->world_entities = {pedestrian};
+    pump(400, [&] { return !client_bridge->mirrored.count(7); });
+    CHECK(!client_bridge->mirrored.count(7) && client_bridge->mirrored.count(9));
+
+    // The client drives away: an empty host roster keeps local population disabled.
+    client_snap.position = {400.0f, 0.0f, 0.0f};
+    client_bridge->SetLocalSnapshot(client_snap);
+    pump(200, [&] { return client_bridge->mirrored.empty(); });
+    CHECK(client.IsMirroringHostWorld() && client_bridge->mirror);
+    CHECK(client_bridge->mirrored.empty());
+
+    // If the host can stream traffic around this guest, mirror it even outside the old host distance.
+    pedestrian.position = client_snap.position;
+    host_bridge->world_entities = {pedestrian};
+    pump(400, [&] { return client_bridge->mirrored.count(pedestrian.id); });
+    CHECK(client.IsMirroringHostWorld() && client_bridge->mirrored.count(pedestrian.id));
+
+    client.Shutdown();
+    host.Shutdown();
+}
+
+void TestWorldDamageAndCheats() {
+    using namespace ivcoop::client;
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using ivcoop::features::session::ConnectionState;
+
+    PacketHeader hdr{};
+    const uint8_t* payload = nullptr;
+    size_t size = 0;
+    const auto damage_bytes = EncodeWorldDamage({9, 50});
+    WorldDamageMsg damage;
+    CHECK(UnframePacket(damage_bytes, hdr, payload, size) && DecodeWorldDamage(payload, size, damage));
+    CHECK(damage.entity_id == 9 && damage.amount == 50);
+    const auto zero = EncodeWorldDamage({0, 50});
+    CHECK(UnframePacket(zero, hdr, payload, size) && !DecodeWorldDamage(payload, size, damage));
+    const auto cheat_bytes = EncodeCheatNotice({1, 4, true});
+    CheatNoticeMsg cheat;
+    CHECK(UnframePacket(cheat_bytes, hdr, payload, size) && DecodeCheatNotice(payload, size, cheat));
+    CHECK(cheat.player_id == 1 && cheat.cheat_id == 4 && cheat.blocked);
+
+    auto host_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto client_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    host_bridge->SetLocalSnapshot({});
+    PlayerSnapshotMsg client_snap;
+    client_snap.position = {15.0f, 0.0f, 0.0f};
+    client_bridge->SetLocalSnapshot(client_snap);
+    WorldEntityState pedestrian;
+    pedestrian.id = 9;
+    pedestrian.model = 0x12345678;
+    pedestrian.position = {20.0f, 0.0f, 0.0f};
+    host_bridge->world_entities = {pedestrian};
+    CoopRuntime host;
+    CoopRuntime client;
+    host.Initialize(host_bridge);
+    client.Initialize(client_bridge);
+    CHECK(host.HostSession("Host", {127, 0, 0, 1}, 0, 4040u));
+    CHECK(client.JoinByInviteCode(host.Session().InviteCode(), "Guest"));
+    const auto pump = [&](int ticks, const auto& done) {
+        for (int i = 0; i < ticks && !done(); ++i) {
+            host.TickMainThread();
+            client.TickMainThread();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    pump(400, [&] { return client_bridge->mirrored.count(9) > 0; });
+    CHECK(client.Session().State() == ConnectionState::Connected && client.IsMirroringHostWorld());
+
+    // The client shoots the mirrored pedestrian: the host applies it to the real one.
+    client_bridge->pending_world_hits = {{uint16_t{9}, 50u}};
+    pump(200, [&] { return !host_bridge->applied_world_damage.empty(); });
+    CHECK(host_bridge->applied_world_damage == (std::vector<std::pair<uint16_t, uint32_t>>{{uint16_t{9}, 50u}}));
+    CHECK(client_bridge->applied_world_damage.empty()); // clients never apply world damage
+
+    // Cheats: blocked by default (undone locally), everyone is told who did it.
+    CHECK(client.Session().Rules().block_cheats_globally);
+    client_bridge->pending_cheat = uint8_t{3};
+    pump(200, [&] { return host.ActiveNotice().has_value(); });
+    CHECK(client_bridge->cheat_undos == 1);
+    CHECK(host.ActiveNotice() && host.ActiveNotice()->player_name == "Guest" &&
+          host.ActiveNotice()->message_key == "status.cheat_blocked");
+    CHECK(client.ActiveNotice() && client.ActiveNotice()->message_key == "status.cheat_blocked");
+    // The host is blocked too, and the client sees it.
+    host_bridge->pending_cheat = uint8_t{1};
+    pump(200, [&] { return client.ActiveNotice() && client.ActiveNotice()->player_name == "Host"; });
+    CHECK(host_bridge->cheat_undos == 1);
+    CHECK(client.ActiveNotice() && client.ActiveNotice()->player_name == "Host");
+    // Host allows cheats: reported, not undone.
+    CHECK(!client.ToggleBlockCheats());
+    CHECK(host.ToggleBlockCheats());
+    pump(200, [&] { return !client.Session().Rules().block_cheats_globally; });
+    client_bridge->pending_cheat = uint8_t{5};
+    pump(200, [&] { return host.ActiveNotice() && host.ActiveNotice()->message_key == "status.cheat_used"; });
+    CHECK(client_bridge->cheat_undos == 1);
+    CHECK(host.ActiveNotice() && host.ActiveNotice()->message_key == "status.cheat_used");
+
+    // Experimental player peds: local toggle, needs a session, passes our player id, off on disconnect.
+    CHECK(client.ToggleExperimentalPlayerPeds());
+    CHECK(client_bridge->player_peds && client_bridge->player_peds_local_id == client.Session().LocalPlayerId());
+    CHECK(!host_bridge->player_peds); // local option only
+    CHECK(client.Overlay().MenuState().experimental_player_peds);
+    CHECK(client.ToggleExperimentalPlayerPeds() && !client_bridge->player_peds);
+    CHECK(client.ToggleExperimentalPlayerPeds());
+    // F next to a partner's car: only inside a session.
+    CHECK(client.TryEnterPartnerVehicle());
+    CHECK(client_bridge->passenger_entry_calls == 1);
+    client.Shutdown();
+    host.Shutdown();
+    CHECK(!client_bridge->player_peds); // switched off when the session closed
+    CHECK(!client.ToggleExperimentalPlayerPeds());
+    CHECK(!client.TryEnterPartnerVehicle());
+    CHECK(client_bridge->passenger_entry_calls == 1);
+}
+
+void TestVehicleBlend() {
+    using ivcoop::common::Quat;
+    using ivcoop::common::Vec3;
+    using ivcoop::game::BlendVehicleMotion;
+    using ivcoop::game::QuatAngleDegrees;
+    const Quat facing_north{0.0f, 0.0f, 0.0f, 1.0f};
+    // On the ground: target speed plus the position error over 0.3 s; height left to physics.
+    auto b = BlendVehicleMotion({0, 0, 0}, {10, 0, -0.5f}, facing_north, {0.6f, 0, 3.0f}, {10, 0, 0}, facing_north, false);
+    CHECK(!b.teleport && !b.rotate);
+    CHECK(Near(b.velocity.x, 12.0f, 0.01f) && Near(b.velocity.y, 0.0f) && Near(b.velocity.z, -0.5f));
+    // In the air the vertical error is corrected too.
+    b = BlendVehicleMotion({0, 0, 0}, {0, 0, 0}, facing_north, {0, 0, 0.3f}, {0, 0, 2.0f}, facing_north, true);
+    CHECK(Near(b.velocity.z, 3.0f, 0.01f));
+    // Correction is capped at 10 m/s.
+    b = BlendVehicleMotion({0, 0, 0}, {0, 0, 0}, facing_north, {0, 5.0f, 0}, {0, 0, 0}, facing_north, false);
+    CHECK(Near(b.velocity.y, 10.0f, 0.01f));
+    // Large gap: teleport.
+    b = BlendVehicleMotion({0, 0, 0}, {0, 0, 0}, facing_north, {20.0f, 0, 0}, {5, 0, 0}, facing_north, false);
+    CHECK(b.teleport && Near(b.velocity.x, 5.0f));
+    // Orientation: 10 degrees off is corrected, 2 degrees is not.
+    const auto yaw = [](float degrees) {
+        const float half = degrees * 3.14159265f / 360.0f;
+        return Quat{0.0f, 0.0f, std::sin(half), std::cos(half)};
+    };
+    CHECK(Near(QuatAngleDegrees(facing_north, yaw(10.0f)), 10.0f, 0.05f));
+    CHECK(BlendVehicleMotion({0, 0, 0}, {}, facing_north, {0, 0, 0}, {}, yaw(10.0f), false).rotate);
+    CHECK(!BlendVehicleMotion({0, 0, 0}, {}, facing_north, {0, 0, 0}, {}, yaw(2.0f), false).rotate);
+
+    // Rotation through angular velocity.
+    using ivcoop::game::BlendVehicleRotation;
+    using ivcoop::game::VehicleYaw;
+    constexpr float rad10 = 10.0f * 3.14159265f / 180.0f;
+    CHECK(Near(VehicleYaw(yaw(10.0f)), rad10, 0.001f));
+    auto spin = BlendVehicleRotation(facing_north, yaw(10.0f), 0.5f, false); // ground: yaw only, + feed-forward
+    CHECK(!spin.snap && Near(spin.angular.x, 0.0f) && Near(spin.angular.y, 0.0f));
+    CHECK(Near(spin.angular.z, 0.5f + rad10 / 0.2f, 0.01f));
+    CHECK(BlendVehicleRotation(facing_north, yaw(30.0f), 0.0f, false).snap);
+    const auto pitch10 = Quat{std::sin(rad10 / 2), 0.0f, 0.0f, std::cos(rad10 / 2)};
+    spin = BlendVehicleRotation(facing_north, pitch10, 0.0f, false); // ground: pitch left to the suspension
+    CHECK(Near(spin.angular.x, 0.0f) && Near(spin.angular.z, 0.0f, 0.01f));
+    spin = BlendVehicleRotation(facing_north, pitch10, 0.0f, true); // airborne: full error
+    CHECK(Near(spin.angular.x, rad10 / 0.2f, 0.01f) && Near(spin.angular.y, 0.0f) && Near(spin.angular.z, 0.0f));
+}
+
+void TestPoliceAndExplosions() {
+    using namespace ivcoop::client;
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using ivcoop::features::session::ConnectionState;
+    using Detected = ivcoop::game::IGameBridge::DetectedExplosion;
+
+    // Codec: police target and weapon ride along with the ped.
+    WorldEntityState cop;
+    cop.id = 30;
+    cop.model = 0x0BADC0DE;
+    cop.ped_type = 6;
+    cop.weapon = 7;
+    cop.flags = WorldEntityFlag::Attacking;
+    cop.target_player = 1;
+    PacketHeader hdr{};
+    const uint8_t* payload = nullptr;
+    size_t size = 0;
+    WorldEntityBatchMsg decoded;
+    const auto bytes = EncodeWorldEntityBatch({1, {cop}});
+    CHECK(UnframePacket(bytes, hdr, payload, size) && DecodeWorldEntityBatch(payload, size, decoded) &&
+          decoded.entities.size() == 1);
+    if (decoded.entities.size() == 1) {
+        CHECK(decoded.entities[0].weapon == 7 && decoded.entities[0].target_player == 1 &&
+              decoded.entities[0].flags == WorldEntityFlag::Attacking);
+    }
+    auto bad_cop = cop;
+    bad_cop.target_player = 9;
+    const auto bad_bytes = EncodeWorldEntityBatch({1, {bad_cop}});
+    CHECK(UnframePacket(bad_bytes, hdr, payload, size) && !DecodeWorldEntityBatch(payload, size, decoded));
+
+    // Codec: explosions (directional effects are not synced).
+    ExplosionMsg explosion;
+    const auto ex_bytes = EncodeExplosion({1, 2, {10.0f, -20.0f, 5.0f}, true});
+    CHECK(UnframePacket(ex_bytes, hdr, payload, size) && hdr.type == PacketType::WorldExplosion &&
+          DecodeExplosion(payload, size, explosion) && explosion.source == 1 && explosion.type == 2 && explosion.by_player &&
+          Near(explosion.position.y, -20.0f));
+    const auto steam = EncodeExplosion({1, 8, {0.0f, 0.0f, 0.0f}, false});
+    CHECK(UnframePacket(steam, hdr, payload, size) && !DecodeExplosion(payload, size, explosion));
+    CHECK(IsSyncedExplosionType(0) && IsSyncedExplosionType(14) && !IsSyncedExplosionType(10) && !IsSyncedExplosionType(15));
+
+    auto host_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto client_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    PlayerSnapshotMsg host_snap;
+    host_bridge->SetLocalSnapshot(host_snap);
+    PlayerSnapshotMsg client_snap;
+    client_snap.position = {20.0f, 0.0f, 0.0f};
+    client_bridge->SetLocalSnapshot(client_snap);
+    CoopRuntime host;
+    CoopRuntime client;
+    host.Initialize(host_bridge);
+    client.Initialize(client_bridge);
+    CHECK(host.HostSession("Host", {127, 0, 0, 1}, 0, 6060u));
+    CHECK(client.JoinByInviteCode(host.Session().InviteCode(), "Guest"));
+    const auto pump = [&](int ticks, const auto& done) {
+        for (int i = 0; i < ticks && !done(); ++i) {
+            host.TickMainThread();
+            client.TickMainThread();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    pump(400, [&] { return client.Session().State() == ConnectionState::Connected && client.IsMirroringHostWorld(); });
+    CHECK(client.IsMirroringHostWorld());
+    const PlayerId guest_id = client.Session().LocalPlayerId();
+
+    // Wanted: the host directs its police; the guest only fights cops whose target is the guest.
+    pump(50, [&] { return host_bridge->police_wanted.has_value(); });
+    CHECK(host_bridge->police_wanted == false);
+    host_bridge->wanted = 2;
+    pump(200, [&] { return host_bridge->police_wanted == true; });
+    CHECK(host_bridge->police_wanted == true);
+    cop.position = {22.0f, 0.0f, 0.0f};
+    cop.target_player = guest_id;
+    auto other = cop;
+    other.id = 31;
+    other.target_player = static_cast<PlayerId>(guest_id == 3 ? 2 : 3); // someone else
+    host_bridge->world_entities = {cop, other};
+    pump(400, [&] { return client_bridge->mirrored.count(30) && client_bridge->mirrored.count(31); });
+    CHECK(client_bridge->mirrored.count(30) && (client_bridge->mirrored[30].flags & WorldEntityFlag::Attacking) != 0);
+    CHECK(client_bridge->mirrored.count(31) && (client_bridge->mirrored[31].flags & WorldEntityFlag::Attacking) == 0);
+    CHECK(client_bridge->mirrored[30].weapon == 7);
+
+    // The guest's grenade: the host reproduces it (friendly fire off -> host shielded), never sent back.
+    client_bridge->next_explosion = Detected{0, {25.0f, 3.0f, 0.0f}, true};
+    pump(200, [&] { return !host_bridge->replayed.empty(); });
+    CHECK(host_bridge->replayed.size() == 1);
+    if (!host_bridge->replayed.empty()) {
+        CHECK(host_bridge->replayed[0].type == 0 && host_bridge->replayed[0].shield && Near(host_bridge->replayed[0].position.x, 25.0f));
+    }
+    pump(30, [] { return false; });
+    CHECK(client_bridge->replayed.empty());
+
+    // A car blowing up in the host's world: the guest reproduces it and is not shielded.
+    host_bridge->next_explosion = Detected{4, {40.0f, 0.0f, 0.0f}, false};
+    pump(200, [&] { return !client_bridge->replayed.empty(); });
+    CHECK(client_bridge->replayed.size() == 1);
+    if (!client_bridge->replayed.empty()) CHECK(client_bridge->replayed[0].type == 4 && !client_bridge->replayed[0].shield);
+    // The host's own rocket: guests are shielded while friendly fire is off.
+    host_bridge->next_explosion = Detected{2, {41.0f, 0.0f, 0.0f}, true};
+    pump(200, [&] { return client_bridge->replayed.size() > 1; });
+    CHECK(client_bridge->replayed.size() == 2 && client_bridge->replayed.back().shield);
+
+    // An explosion near the guest that the guest did not cause: the host owns it, the guest sends nothing.
+    client_bridge->next_explosion = Detected{4, {60.0f, 0.0f, 0.0f}, false};
+    pump(60, [] { return false; });
+    CHECK(host_bridge->replayed.size() == 1);
+
+    host_bridge->wanted = 0;
+    pump(200, [&] { return host_bridge->police_wanted == false; });
+    CHECK(host_bridge->police_wanted == false);
+    client.Shutdown();
+    host.Shutdown();
+}
+
+void TestMissionSync() {
+    using namespace ivcoop::client;
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using ivcoop::features::session::ConnectionState;
+
+    PacketHeader hdr{};
+    const uint8_t* payload = nullptr;
+    size_t size = 0;
+    const auto state_bytes = EncodeMissionState({MissionFlowState::InCutscene, "roman1", 1, 2});
+    MissionStateMsg state;
+    CHECK(UnframePacket(state_bytes, hdr, payload, size) && DecodeMissionState(payload, size, state));
+    CHECK(state.state == MissionFlowState::InCutscene && state.mission == "roman1" && state.skip_votes == 1 && state.players == 2);
+    const auto bad = EncodeMissionState({MissionFlowState::InMission, "x", 3, 2}); // more votes than players
+    CHECK(UnframePacket(bad, hdr, payload, size) && !DecodeMissionState(payload, size, state));
+    const auto reward_bytes = EncodeMissionReward({2500, "roman1"});
+    MissionRewardMsg reward;
+    CHECK(UnframePacket(reward_bytes, hdr, payload, size) && hdr.type == PacketType::MissionRewardSync &&
+          DecodeMissionReward(payload, size, reward) && reward.amount == 2500 && reward.mission == "roman1");
+    const auto bad_reward = EncodeMissionReward({kMaxMissionReward + 1, ""});
+    CHECK(UnframePacket(bad_reward, hdr, payload, size) && !DecodeMissionReward(payload, size, reward));
+    const auto pull = EncodeMissionPull({{1.0f, 2.0f, 3.0f}, 0.5f, 0, 0});
+    SpawnPointMsg pulled;
+    CHECK(UnframePacket(pull, hdr, payload, size) && hdr.type == PacketType::MissionForceStart &&
+          DecodeMissionPull(payload, size, pulled) && Near(pulled.position.z, 3.0f));
+
+    auto host_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto client_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    host_bridge->SetLocalSnapshot({});
+    client_bridge->SetLocalSnapshot({});
+    host_bridge->spawn_point = SpawnPointMsg{{50.0f, 60.0f, 7.0f}, 0.0f, 0, 0};
+    CoopRuntime host;
+    CoopRuntime client;
+    host.Initialize(host_bridge);
+    client.Initialize(client_bridge);
+    CHECK(host.HostSession("Host", {127, 0, 0, 1}, 0, 3030u));
+    CHECK(client.JoinByInviteCode(host.Session().InviteCode(), "Guest"));
+    const auto pump = [&](int ticks, const auto& done) {
+        for (int i = 0; i < ticks && !done(); ++i) {
+            host.TickMainThread();
+            client.TickMainThread();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    pump(300, [&] { return client.Session().State() == ConnectionState::Connected && client_bridge->teleport_calls >= 3; });
+    CHECK(!client.ActiveMissionHud());
+
+    // Host starts a mission: the guest sees it and is brought over automatically (~1.5 s later).
+    host_bridge->money = 1000;
+    client_bridge->money = 300;
+    const int teleports_at_start = client_bridge->teleport_calls;
+    host_bridge->mission_status = {true, false, "roman1"};
+    pump(400, [&] { return client_bridge->teleport_calls > teleports_at_start; });
+    CHECK(client_bridge->teleport_calls > teleports_at_start);
+    const auto cooldown_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(5100);
+    pump(100000, [&] { return std::chrono::steady_clock::now() >= cooldown_end; }); // past the pull cooldown
+    // Y on the host pulls the guest over again.
+    pump(200, [&] { return client.HostMission().state == MissionFlowState::InMission; });
+    CHECK(client.HostMission().mission == "roman1");
+    CHECK(client.ActiveMissionHud() && client.ActiveMissionHud()->message_key == "status.mission_host_running");
+    CHECK(host.ActiveMissionHud() && host.ActiveMissionHud()->message_key == "status.mission_host_pull");
+    const int teleports_before = client_bridge->teleport_calls;
+    CHECK(host.OnMissionKey());
+    CHECK(!host.OnMissionKey()); // rate limited
+    pump(200, [&] { return client_bridge->teleport_calls > teleports_before; });
+    CHECK(client_bridge->teleport_calls > teleports_before);
+    if (client_bridge->teleported_to) CHECK(Near(client_bridge->teleported_to->position.x, 50.0f));
+    CHECK(!client.OnMissionKey()); // guests cannot pull
+
+    // Cutscene: both vote, the host skips exactly once.
+    host_bridge->mission_status.cutscene = true;
+    pump(200, [&] { return client.HostMission().state == MissionFlowState::InCutscene; });
+    pump(10, [] { return false; });
+    // Partners hidden from the host's cutscene; the guest hides the host's ped and is protected.
+    CHECK(host_bridge->hidden_partners[client.Session().LocalPlayerId()]);
+    CHECK(!host_bridge->hidden_partners[host.Session().LocalPlayerId()]);
+    CHECK(client_bridge->hidden_partners[host.Session().LocalPlayerId()] && client_bridge->cutscene_protected);
+    CHECK(client.ActiveMissionHud() && client.ActiveMissionHud()->message_key == "status.mission_cutscene_vote" &&
+          client.ActiveMissionHud()->votes == 0 && client.ActiveMissionHud()->players == 2);
+    CHECK(client.OnMissionKey());
+    CHECK(!client.OnMissionKey()); // one vote per cutscene
+    pump(200, [&] { return client.HostMission().skip_votes == 1; });
+    CHECK(client.HostMission().skip_votes == 1);
+    CHECK(host_bridge->cutscene_skips == 0);
+    CHECK(host.OnMissionKey());
+    pump(200, [&] { return host_bridge->cutscene_skips > 0; });
+    CHECK(host_bridge->cutscene_skips == 1);
+    pump(100, [&] { return client.HostMission().state == MissionFlowState::InMission; });
+    CHECK(client.HostMission().state == MissionFlowState::InMission);
+    pump(10, [] { return false; });
+    CHECK(!host_bridge->hidden_partners[client.Session().LocalPlayerId()]);
+    CHECK(!client_bridge->hidden_partners[host.Session().LocalPlayerId()] && !client_bridge->cutscene_protected);
+
+    // Mission passed: the host earned $2500 during it; the guest gets the same, once.
+    host_bridge->money = 3500;
+    host_bridge->mission_status = {};
+    pump(200, [&] { return client.HostMission().state == MissionFlowState::FreeRoam && client_bridge->money_adds > 0; });
+    CHECK(client_bridge->money == 2800 && client_bridge->money_adds == 1);
+    CHECK(host_bridge->money_adds == 0);
+    CHECK(client.ActiveMissionHud() && client.ActiveMissionHud()->message_key == "status.mission_reward" &&
+          client.ActiveMissionHud()->amount == 2500);
+    CHECK(host.ActiveMissionHud() && host.ActiveMissionHud()->message_key == "status.mission_reward_shared");
+
+    // A failed mission (no cash gained) pays nothing.
+    host_bridge->mission_status = {true, false, "roman2"};
+    pump(200, [&] { return client.HostMission().state == MissionFlowState::InMission; });
+    host_bridge->mission_status = {};
+    pump(200, [&] { return client.HostMission().state == MissionFlowState::FreeRoam; });
+    pump(20, [] { return false; });
+    CHECK(client_bridge->money_adds == 1);
+    client.Shutdown();
+    host.Shutdown();
+}
+
+int main(int argc, char** argv) {
+    const std::string relay_env = ReadEnv("IVCOOP_TEST_RELAY");
+    if (argc > 1 && std::string(argv[1]) == "--relay-only") {
+        if (relay_env.empty()) {
+            std::cerr << "--relay-only requires IVCOOP_TEST_RELAY=host:port\n";
+            return 2;
+        }
+        TestRelayLoopback(relay_env);
+        if (g_failures > 0) {
+            std::cerr << g_failures << " relay assertion(s) FAILED.\n";
+            return 1;
+        }
+        std::cout << "IV-COOP relay loopback passed.\n";
+        return 0;
+    }
+    TestDiagnosticLog();
+    TestRemoteClock();
+    TestVehicleBlend();
+    TestSharedWorldBasics();
+    TestFriendlyFire();
+    TestRevive();
+    TestCombatAndPoliceSync();
+    TestReplicaMotion();
+    TestHostWorldMirror();
+    TestWorldDamageAndCheats();
+    TestMissionSync();
+    TestPoliceAndExplosions();
+    TestSerializerAndMessages();
+    TestLanSessionSelection();
+    TestMainThreadQueue();
+    TestSnapshotBuffers();
+    TestSessionPlayerAndVehicleServices();
+    TestVehicleStopsWhenDriverLeaves();
+    TestEnetLoopbackCoopRuntime();
+    TestParkedPoseBroadcast(false);
+    TestParkedPoseBroadcast(true);
+    TestFourPlayerVehicleSession(ivcoop::common::Episode::TLAD);
+    TestFourPlayerVehicleSession(ivcoop::common::Episode::TBoGT);
+
+    if (g_failures > 0) {
+        std::cerr << g_failures << " C++ test assertion(s) FAILED.\n";
+        return 1;
+    }
+    std::cout << "All IV-COOP Phase 1 C++ unit & ENet loopback integration tests passed.\n";
+    return 0;
+}

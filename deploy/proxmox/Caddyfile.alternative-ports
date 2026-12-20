@@ -1,0 +1,19 @@
+{
+	default_sni {$IVCOOP_UPDATE_HOST}
+	skip_install_trust
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+}
+
+http://{$IVCOOP_UPDATE_HOST} {
+	redir https://{$IVCOOP_UPDATE_HOST}:{$IVCOOP_HTTPS_PORT:18443}{uri} 308
+}
+
+https://{$IVCOOP_UPDATE_HOST} {
+	tls internal
+	import ivcoop-feed.caddy
+}
+
+import Caddyfile.funnel

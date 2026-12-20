@@ -1,0 +1,3 @@
+{$IVCOOP_UPDATE_HOST} {
+	import ivcoop-feed.caddy
+}

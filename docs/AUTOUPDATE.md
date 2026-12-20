@@ -1,0 +1,48 @@
+# Atualização automática antes de jogar
+
+## Publicar no Proxmox
+
+Use uma VM ou um container Debian dedicado para os downloads. Os modelos do Caddy em `deploy/proxmox/` publicam somente o `latest.json` e os binários do IV-COOP sob `/ivcoop/beta/`. Escolha o endereço HTTPS para os jogadores fora da LAN.
+
+- **Domínio próprio.** Use `Caddyfile` e `ivcoop-feed.caddy` na mesma pasta. Defina `IVCOOP_UPDATE_HOST` no serviço Caddy com o domínio público, como `updates.exemplo.com`. Aponte o DNS para o IP público e encaminhe TCP `80` e `443` ao serviço Caddy da VM. A URL do feed será `https://updates.exemplo.com/ivcoop/beta/latest.json`. [HTTPS automático do Caddy](https://caddyserver.com/docs/automatic-https)
+- **IP público provisório.** Use `Caddyfile.ip` como `Caddyfile` e defina `IVCOOP_UPDATE_HOST` com o IPv4 público. Encaminhe TCP `80` e `443` ao Caddy. A configuração solicita um certificado público de curta duração e renova automaticamente. Se o IP mudar, atualize o serviço e a URL de feed nos clientes. [Certificados IP da Let's Encrypt](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)
+- **IP público com portas alternativas.** Use `Caddyfile.alternative-ports` como `Caddyfile`, mantendo `ivcoop-feed.caddy` e `Caddyfile.funnel` na mesma pasta. Defina `IVCOOP_UPDATE_HOST` com o IPv4 público. Encaminhe TCP externa `18080` à porta interna `80` e TCP externa `18443` à porta interna `443`. O Caddy redireciona o HTTP para `https://IP_PUBLICO:18443/ivcoop/beta/latest.json`. Distribua apenas o certificado público da autoridade do Caddy (`/var/lib/ivcoop-caddy/caddy/pki/authorities/local/root.crt` com a unidade deste projeto) por um canal conhecido. Aponte `ca_cert` para esse arquivo no `update.local.json` de cada PC. A confiança é limitada às conexões HTTPS do launcher. [Certificados internos do Caddy](https://caddyserver.com/docs/caddyfile/directives/tls#internal)
+- **Sem domínio ou redirecionamento de portas.** Use uma VM dedicada com Tailscale e instale `Caddyfile.funnel` como `Caddyfile`, ao lado de `ivcoop-feed.caddy`. O Caddy escuta só em `127.0.0.1:8080`. Depois de autenticar a VM e habilitar Funnel na sua conta, use `sudo tailscale funnel --bg 8080` e confira a URL com `tailscale funnel status`. Acrescente `/ivcoop/beta/latest.json` ao endereço HTTPS exibido. Os jogadores acessam pela internet sem instalar Tailscale. [Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel)
+
+O painel do Proxmox e o SSH ficam nas interfaces de administração. Apenas o serviço de downloads precisa ficar público.
+
+Na máquina de publicação, instale as dependências e gere o par de chaves uma vez. Guarde a chave privada fora da pasta do projeto e do servidor web. Entregue aos jogadores a chave pública e o endereço do feed por um canal que eles já conheçam.
+
+```powershell
+python -m pip install -r src/installer/requirements-launcher.txt
+python tools/publish_update.py generate-key --private-key C:\Chaves\ivcoop-private.pem --public-key .cache\release-public.pem
+cmake --build --preset win32-release
+python tools/publish_update.py prepare --private-key C:\Chaves\ivcoop-private.pem --version 0.1.0-phase1-dev --revision 1 --out-dir dist\update-beta
+```
+
+Por padrão, o Caddy lê `/srv/ivcoop-updates/beta/`. Envie primeiro o `ivcoop-<revisão>-<sha256>.asi` para esse diretório. Depois publique o `latest.json`, substituindo-o por uma renomeação no mesmo diretório para que os clientes recebam o arquivo inteiro. Aumente `--revision` a cada novo build publicado nesse canal. O texto passado em `--version` aparece no launcher.
+
+## Configurar cada PC
+
+### Launcher separado para Windows
+
+Extraia todos os arquivos do ZIP do launcher e execute `IV-COOP.exe`. Ele detecta o GTA IV, verifica a atualização, aplica o `.asi` quando necessário e pede à Steam que abra o jogo pelo caminho oficial. Mantenha a pasta `_internal`, a configuração e os certificados junto do executável. O pacote já inclui o runtime Python e as dependências do launcher. Deixe o campo **Opções de inicialização** do GTA IV na Steam sem a configuração temporária do IV-COOP antes de usar esse atalho.
+
+Antes de atualizar o mod, o launcher instala as dependências ausentes de fontes oficiais com versões fixadas e verificação SHA-256. Ele aproveita o Ultimate ASI Loader x86 do FusionFix, preserva os arquivos existentes e solicita autorização do Windows para instalar o Visual C++ x86 quando necessário. O launcher valida novamente as dependências e só então libera a abertura do GTA IV. Se uma dependência continuar inválida, houver conflito ou o Visual C++ pedir reinicialização, o launcher mostra o motivo e interrompe a abertura. [FusionFix](https://github.com/ThirteenAG/GTAIV.EFLC.FusionFix/releases) · [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases) · [Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)
+
+Para gerar esse ZIP a partir da configuração já preparada para os jogadores:
+
+```powershell
+python -m pip install -r src/installer/requirements-launcher.txt pyinstaller
+python tools/build_launcher.py --client-dir dist/proxmox/client --output dist/proxmox/ivcoop-launcher.zip
+```
+
+### Launcher em Python
+
+1. Extraia o pacote do IV-COOP em uma pasta permanente e instale Python e as dependências com `python -m pip install -r src/installer/requirements-launcher.txt`.
+2. Em `src/installer/`, copie `update.example.json` para `update.local.json`. Troque `feed_url` pela URL HTTPS real do `latest.json` e coloque `release-public.pem` na mesma pasta. Use `game_dir` no JSON se precisar selecionar uma instalação específica. Em um servidor de teste com CA privada, `ca_cert` aceita o certificado da autoridade somente para as requisições do launcher. Caminhos relativos são resolvidos a partir do arquivo de configuração.
+3. Abra `src/installer/play_ivcoop.bat` ou use **Jogar IV-COOP** no instalador gráfico. Se o Windows pedir elevação para trocar o plugin, aprove a atualização. O jogo é iniciado pelo launcher normal, sem receber a elevação do atualizador.
+
+Para apenas conferir a atualização com o jogo fechado, execute `python src/installer/ivcoop_launcher.py --update-only`.
+
+O servidor precisa estar acessível quando o launcher iniciar. Se uma atualização válida ainda estiver sendo publicada, mantenha o `latest.json` anterior disponível até o envio do novo binário terminar. A versão local anterior fica em `ivcoop_backup/previous_ivcoop.asi` após uma troca.

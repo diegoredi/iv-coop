@@ -1,0 +1,15 @@
+{
+	default_sni {$IVCOOP_UPDATE_HOST}
+}
+
+{$IVCOOP_UPDATE_HOST} {
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+			profile shortlived
+		}
+	}
+	import ivcoop-feed.caddy
+}
+
+import Caddyfile.funnel

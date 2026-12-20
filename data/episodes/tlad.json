@@ -1,0 +1,72 @@
+{
+  "episode_id": 1,
+  "code": "tlad",
+  "display_name": "The Lost and Damned",
+  "protagonist": "Johnny Klebitz",
+  "script_img": "TLAD/common/data/cdimages/script.img",
+  "script_network_img": "TLAD/common/data/cdimages/script_network.img",
+  "script_txds_img": "TLAD/pc/data/cdimages/scripttxds.img",
+  "weapons": [
+    "WEAPON_UNARMED",
+    "WEAPON_BASEBALLBAT",
+    "WEAPON_POOLCUE",
+    "WEAPON_KNIFE",
+    "WEAPON_GRENADE",
+    "WEAPON_MOLOTOV",
+    "WEAPON_EPISODIC_1",
+    "WEAPON_EPISODIC_2",
+    "WEAPON_EPISODIC_3",
+    "WEAPON_EPISODIC_4",
+    "WEAPON_EPISODIC_5",
+    "WEAPON_EPISODIC_6",
+    "WEAPON_EPISODIC_7",
+    "WEAPON_EPISODIC_8",
+    "WEAPON_PISTOL",
+    "WEAPON_DEAGLE",
+    "WEAPON_SHOTGUN",
+    "WEAPON_BARETTA",
+    "WEAPON_MICRO_UZI",
+    "WEAPON_MP5",
+    "WEAPON_AK47",
+    "WEAPON_M4",
+    "WEAPON_SNIPERRIFLE",
+    "WEAPON_M40A1",
+    "WEAPON_RLAUNCHER"
+  ],
+  "special_mechanics": [
+    "cover_system",
+    "euphoria_ragdoll",
+    "phone_calls",
+    "bike_formation",
+    "gang_wars",
+    "bike_bat_races"
+  ],
+  "activities": [
+    "arm_wrestling",
+    "air_hockey",
+    "hilo_cards",
+    "pool",
+    "darts",
+    "drinking",
+    "eating",
+    "gang_wars",
+    "bike_races",
+    "bike_thefts"
+  ],
+  "default_partner_models": [
+    "M_Y_GBIK_LO_01",
+    "M_Y_GBIK_LO_02",
+    "IG_JIM_FITZ",
+    "IG_TERRY_THORPE"
+  ],
+  "sync_vehicle_models": ["TAXI", "TAXI2"],
+  "exclusive_assets": [
+    "tlad_pipe_bomb",
+    "tlad_sawedoff_shotgun",
+    "tlad_assault_shotgun",
+    "tlad_automatic_9mm",
+    "tlad_grenade_launcher",
+    "tlad_poolcue_bike",
+    "tlad_bikes_pack"
+  ]
+}

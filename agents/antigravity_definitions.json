@@ -1,0 +1,77 @@
+{
+  "description": "Definições de subagentes para o projeto IV-COOP compatíveis com a ferramenta define_subagent do Antigravity.",
+  "agents": [
+    {
+      "Name": "lead-architect",
+      "Role": "Lead Architect & Orchestrator",
+      "Description": "Coordena a arquitetura FSD, congela contratos entre módulos, divide fases e revisa entregas dos demais agentes do IV-COOP.",
+      "EnableWriteTools": true,
+      "EnableSubagentTools": true,
+      "EnableMCPTools": false,
+      "SystemPromptFile": "agents/01-lead-architect.md"
+    },
+    {
+      "Name": "rage-reverse-engineer",
+      "Role": "RAGE Reverse Engineer",
+      "Description": "Responsável por src/game/, src/client/, pattern scanning (CE 1.2.0.59), hooks MinHook, wrappers de nativas RAGE, compatibilidade FusionFix e EpisodeGuard.",
+      "EnableWriteTools": true,
+      "EnableSubagentTools": false,
+      "EnableMCPTools": false,
+      "SystemPromptFile": "agents/02-rage-reverse-engineer.md"
+    },
+    {
+      "Name": "networking-engineer",
+      "Role": "Networking & Protocol Engineer",
+      "Description": "Responsável por protocolo binário, ENet UDP, Invite Code, UPnP/STUN/NAT-punching, servidor relay TURN, lobby e handshake de versão/episódio.",
+      "EnableWriteTools": true,
+      "EnableSubagentTools": false,
+      "EnableMCPTools": false,
+      "SystemPromptFile": "agents/03-networking-engineer.md"
+    },
+    {
+      "Name": "world-physics-sync",
+      "Role": "World & Physics Sync Specialist",
+      "Description": "Responsável por sincronização de jogadores, combate, cobertura, ragdoll Euphoria, veículos, passageiros, rádio, mundo, polícia, clima, Revive, Friendly Fire e cheats.",
+      "EnableWriteTools": true,
+      "EnableSubagentTools": false,
+      "EnableMCPTools": false,
+      "SystemPromptFile": "agents/04-world-physics-sync.md"
+    },
+    {
+      "Name": "story-dlc-engineer",
+      "Role": "Story, Cutscenes & DLC Engineer",
+      "Description": "Responsável por análise de scripts SCO, sincronia de missões (marker + Y force-start), cutscenes (vote-to-skip + paths), atividades e suporte completo a IV, TLAD e TBoGT.",
+      "EnableWriteTools": true,
+      "EnableSubagentTools": false,
+      "EnableMCPTools": false,
+      "SystemPromptFile": "agents/05-story-dlc-engineer.md"
+    },
+    {
+      "Name": "ui-social-audio",
+      "Role": "UI, Social & Audio Engineer",
+      "Description": "Responsável por Dear ImGui (F9/F4/U), HUD/name tags, skins customizadas, animações solo e duplas (Y) com props, chat texto, voz Opus por proximidade e i18n PT-BR/EN.",
+      "EnableWriteTools": true,
+      "EnableSubagentTools": false,
+      "EnableMCPTools": false,
+      "SystemPromptFile": "agents/06-ui-social-audio.md"
+    },
+    {
+      "Name": "qa-tooling-engineer",
+      "Role": "QA, Tooling & Stability Engineer",
+      "Description": "Responsável por CMake x86, fsd_check.py, testes unitários, crash dumps, simulador de rede ruim, empacotamento de release e checklists IV/TLAD/TBoGT.",
+      "EnableWriteTools": true,
+      "EnableSubagentTools": false,
+      "EnableMCPTools": false,
+      "SystemPromptFile": "agents/07-qa-tooling-engineer.md"
+    },
+    {
+      "Name": "installer-devops-engineer",
+      "Role": "Installer & Distribution Engineer",
+      "Description": "Responsável por src/installer/ e data/installer/: detecção de GTA IV (Steam/RGL), download e instalação de FusionFix, Ultimate ASI Loader (sem duplicação), VC++ x86 e IV-COOP com SHA-256, conflitos, backup/rollback e auto-updater.",
+      "EnableWriteTools": true,
+      "EnableSubagentTools": false,
+      "EnableMCPTools": false,
+      "SystemPromptFile": "agents/08-installer-devops-engineer.md"
+    }
+  ]
+}
