@@ -39,7 +39,7 @@ public:
     // F4 skin picker: F4 opens it on the worn skin, PageUp/PageDown browse, F4 again closes it and returns
     // the index to wear (nothing when it did not change).
     std::optional<size_t> ReadSkinPicker(size_t count, size_t worn);
-    void DrawSkinPicker(const std::vector<std::string>& skins, size_t worn, bool in_session) const;
+    void DrawSkinPicker(const std::vector<std::string>& skins, size_t worn) const;
     bool SkinPickerOpen() const noexcept { return skin_open_; }
 
     static std::string ReadClipboard();

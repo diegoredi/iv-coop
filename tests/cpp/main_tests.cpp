@@ -2241,7 +2241,7 @@ void TestSkins() {
     CHECK(!client.ChooseSkin("IG_BILLY")); // not an IV skin
     CHECK(client.ChooseSkin("ig_brucie") && client.LocalSkin() == "IG_BRUCIE"); // chosen before joining
     client.TickMainThread();
-    CHECK(client_bridge->wanted_skin == "PLAYER"); // worn only in a session
+    CHECK(client_bridge->wanted_skin == "IG_BRUCIE"); // worn at once, before any session
     CHECK(host.HostSession("Host", {127, 0, 0, 1}, 0, 3040u));
     CHECK(client.JoinByInviteCode(host.Session().InviteCode(), "Guest"));
     const auto pump = [&](int ticks, const auto& done) {
@@ -2265,8 +2265,11 @@ void TestSkins() {
     CHECK(host.ChooseSkin("IG_ROMAN") && host_bridge->wanted_skin != "IG_ROMAN");
     pump(300, [&] { return client_bridge->spawned_models[host_id] == "IG_ROMAN"; });
     CHECK(client_bridge->spawned_models[host_id] == "IG_ROMAN" && host_bridge->wanted_skin == "IG_ROMAN");
-    // Leaving the session puts the protagonist back.
+    // Leaving the session keeps the skin; choosing the protagonist brings it back.
     client.Disconnect();
+    client.TickMainThread();
+    CHECK(client_bridge->wanted_skin == "IG_LILJACOB");
+    CHECK(client.ChooseSkin("player"));
     client.TickMainThread();
     CHECK(client_bridge->wanted_skin == "PLAYER");
     client.Shutdown();

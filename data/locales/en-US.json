@@ -138,7 +138,7 @@
   "menu.skin_title": "Skin",
   "menu.skin_worn": "wearing",
   "menu.skin_hint": "PageUp/PageDown: browse   F4: wear and close",
-  "menu.skin_session_only": "Worn once you host or join a co-op game; the protagonist is back when it ends.",
+  "menu.skin_save_warning": "Saving the game while wearing another skin keeps it in the save: choose Protagonist first.",
   "menu.skin.F_Y_BUSINESS_01": "Businesswoman",
   "menu.skin.F_Y_GLOST_01": "The Lost biker (woman)",
   "menu.skin.F_Y_HOTCHICK_01": "Club girl",

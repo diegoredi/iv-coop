@@ -900,14 +900,9 @@ void CoopRuntime::TickMainThread() {
     }
     episode_guard_.SetActiveEpisode(active_episode);
     main_queue_.Drain(SteadyNowMs());
-    {
-        // The chosen skin is worn during a session only: a single-player game (and its saves) keeps the
-        // protagonist.
-        const auto s = session_.State();
-        const bool in_session = s == features::session::ConnectionState::Hosting ||
-                                s == features::session::ConnectionState::Connected;
-        bridge_->SetLocalSkin(in_session ? local_skin_model_ : std::string("PLAYER"));
-    }
+    // The chosen skin is worn at once, in a session or not (the user's choice: "Protagonist" in F4 brings
+    // the protagonist back). Saving the game while wearing another skin is the player's call.
+    bridge_->SetLocalSkin(local_skin_model_);
 
     const uint64_t now_ms = SteadyNowMs();
     const auto state = session_.State();

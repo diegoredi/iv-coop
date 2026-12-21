@@ -290,9 +290,7 @@ public:
                 if (_stricmp(skins[i].c_str(), chosen.c_str()) == 0) worn = i;
             }
             if (const auto pick = menu_.ReadSkinPicker(skins.size(), worn)) runtime_.ChooseSkin(skins[*pick]);
-            const auto session_state = runtime_.Session().State();
-            menu_.DrawSkinPicker(skins, worn, session_state == features::session::ConnectionState::Hosting ||
-                                                  session_state == features::session::ConnectionState::Connected);
+            menu_.DrawSkinPicker(skins, worn);
         }
         const auto action = menu_.ReadAction();
         if (!menu_.IsOpen()) {

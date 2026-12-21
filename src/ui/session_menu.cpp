@@ -198,7 +198,7 @@ std::optional<size_t> SessionMenu::ReadSkinPicker(size_t count, size_t worn) {
     return std::nullopt;
 }
 
-void SessionMenu::DrawSkinPicker(const std::vector<std::string>& skins, size_t worn, bool in_session) const {
+void SessionMenu::DrawSkinPicker(const std::vector<std::string>& skins, size_t worn) const {
     if (!skin_open_ || skins.empty()) return;
     const auto label = [this](const std::string& model) {
         const auto key = "menu.skin." + model;
@@ -218,7 +218,7 @@ void SessionMenu::DrawSkinPicker(const std::vector<std::string>& skins, size_t w
         DrawLine(y, row, offset == 0 ? common::PlayerColor{255, 255, 255, 255} : common::PlayerColor{170, 170, 170, 255});
     }
     DrawLine(y, locale_.Get("menu.skin_hint"));
-    if (!in_session) DrawLine(y, locale_.Get("menu.skin_session_only"), {255, 200, 80, 255});
+    DrawLine(y, locale_.Get("menu.skin_save_warning"), {255, 200, 80, 255});
 }
 
 std::string SessionMenu::ReadClipboard() {

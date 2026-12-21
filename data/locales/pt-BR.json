@@ -138,7 +138,7 @@
   "menu.skin_title": "Skin",
   "menu.skin_worn": "vestindo",
   "menu.skin_hint": "PageUp/PageDown: escolher   F4: vestir e fechar",
-  "menu.skin_session_only": "Vestida quando você hospedar ou entrar num jogo co-op; o protagonista volta ao sair.",
+  "menu.skin_save_warning": "Salvar o jogo com outra skin grava ela no save: escolha Protagonista antes de salvar.",
   "menu.skin.F_Y_BUSINESS_01": "Executiva",
   "menu.skin.F_Y_GLOST_01": "Motoqueira The Lost",
   "menu.skin.F_Y_HOTCHICK_01": "Garota da balada",
