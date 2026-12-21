@@ -1,3 +1,4 @@
+#include "net/steam/steam_probe.hpp"
 #include "client/coop_runtime.hpp"
 #include "common/logging/log.hpp"
 #include "common/protocol/invite_code.hpp"
@@ -20,6 +21,8 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <stdexcept>
+#include <cstring>
 #include <sstream>
 #include <memory>
 #include <mutex>
@@ -2196,6 +2199,104 @@ void TestPoliceAndExplosions() {
     host.Shutdown();
 }
 
+namespace fake_steam {
+bool running = true;
+int32_t user = 1;
+bool logged_on = true;
+bool overlay = true;
+int completes_after = 1; // polls until the lobby call completes; < 0 = never
+int polls = 0;
+int lobby_result = 1;
+bool fault = false;
+int leaves = 0;
+int matchmaking_tag = 3, utils_tag = 2, user_tag = 1, net_tag = 4, friends_tag = 5;
+void Reset() { running = true; user = 1; logged_on = true; overlay = true; completes_after = 1; polls = 0; lobby_result = 1; fault = false; leaves = 0; }
+ivcoop::net::steam::SteamApi Api() {
+    ivcoop::net::steam::SteamApi a;
+    a.is_steam_running = [] { return running; };
+    a.get_user = [] { return user; };
+    a.find_interface = [](int32_t, const char* v) -> void* {
+        const std::string s(v);
+        if (s == "SteamUser020") return &user_tag;
+        if (s == "SteamUtils009") return &utils_tag;
+        if (s == "SteamMatchMaking009") return &matchmaking_tag;
+        if (s == "SteamNetworking005") return &net_tag;
+        if (s == "SteamFriends017") return &friends_tag;
+        return nullptr;
+    };
+    a.utils_app_id = [](void*) -> uint32_t { return 12210; };
+    a.utils_overlay_enabled = [](void*) { return overlay; };
+    a.user_logged_on = [](void*) { return logged_on; };
+    a.mm_create_lobby = [](void* mm, int type, int max) -> uint64_t {
+        if (fault) throw std::runtime_error("fault");
+        return mm == &matchmaking_tag && type == 0 && max == 4 ? 77u : 0u;
+    };
+    a.utils_call_completed = [](void*, uint64_t call, bool* failed) {
+        *failed = false;
+        return call == 77 && completes_after >= 0 && ++polls >= completes_after;
+    };
+    a.utils_call_result = [](void*, uint64_t, void* out, int size, int expected, bool* failed) {
+        *failed = false;
+        if (size != 16 || expected != 513) return false;
+        const int32_t r = lobby_result;
+        const uint64_t lobby = 0x0186000000000042ull;
+        std::memcpy(out, &r, 4);
+        std::memcpy(static_cast<uint8_t*>(out) + 8, &lobby, 8);
+        return true;
+    };
+    a.mm_leave_lobby = [](void*, uint64_t lobby) { if (lobby == 0x0186000000000042ull) ++leaves; };
+    a.net_packet_available = [](void*, uint32_t* size, int) { *size = 0; return false; };
+    return a;
+}
+} // namespace fake_steam
+
+void TestSteamProbe() {
+    using namespace ivcoop::net::steam;
+    const auto run = [](SteamApi api) {
+        SteamProbe probe(api);
+        for (uint64_t t = 0; t < 40000 && !probe.Report().done; t += 100) {
+            if (!TickGuarded(probe, t)) break;
+        }
+        return probe;
+    };
+    // No steam_api.dll in the game.
+    auto none = run(SteamApi{});
+    CHECK(none.Report().done && !none.Report().dll && none.TakeLines().size() == 1);
+    // Steam's dll but no session.
+    fake_steam::Reset();
+    fake_steam::user = 0;
+    auto idle = run(fake_steam::Api());
+    CHECK(idle.Report().done && idle.Report().dll && !idle.Report().initialized && idle.Report().lobby == LobbyTest::NotTried);
+    // The whole way: a private lobby made and left at once.
+    fake_steam::Reset();
+    fake_steam::completes_after = 3;
+    auto good = run(fake_steam::Api());
+    const auto& r = good.Report();
+    CHECK(r.done && r.initialized && r.logged_on && r.overlay && r.app_id == 12210);
+    CHECK(r.user && r.utils && r.matchmaking && r.networking && r.friends);
+    CHECK(r.lobby == LobbyTest::Created && r.lobby_result == 1 && fake_steam::leaves == 1);
+    const auto lines = good.TakeLines();
+    CHECK(lines.size() == 1 && lines[0].find("12210") != std::string::npos &&
+          lines[0].find("created and left") != std::string::npos);
+    CHECK(lines[0].find("42") == std::string::npos); // no lobby or Steam id in the log
+    CHECK(good.TakeLines().empty());
+    // Steam refuses the lobby; Steam never answers; offline: no lobby tried.
+    fake_steam::Reset();
+    fake_steam::lobby_result = 2;
+    CHECK(run(fake_steam::Api()).Report().lobby == LobbyTest::Failed);
+    fake_steam::Reset();
+    fake_steam::completes_after = -1;
+    CHECK(run(fake_steam::Api()).Report().lobby == LobbyTest::TimedOut);
+    fake_steam::Reset();
+    fake_steam::logged_on = false;
+    CHECK(run(fake_steam::Api()).Report().lobby == LobbyTest::NotTried);
+    // A Steam call that faults ends the step without taking the game down.
+    fake_steam::Reset();
+    fake_steam::fault = true;
+    SteamProbe faulty(fake_steam::Api());
+    CHECK(!TickGuarded(faulty, 0) && !faulty.Report().done);
+}
+
 void TestSkins() {
     using namespace ivcoop::common;
     using namespace ivcoop::common::protocol;
@@ -2437,6 +2538,7 @@ int main(int argc, char** argv) {
     TestWorldDamageAndCheats();
     TestMissionSync();
     TestSkins();
+    TestSteamProbe();
     TestPoliceAndExplosions();
     TestSerializerAndMessages();
     TestLanSessionSelection();
