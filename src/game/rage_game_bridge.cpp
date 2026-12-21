@@ -194,14 +194,22 @@ bool BlendReplicaCar(int32_t handle, const Vec3& pos, const common::Quat& rot, c
     static std::unordered_map<int32_t, YawSample> yaw_samples;
     auto& sample = yaw_samples[handle];
     const float target_yaw = VehicleYaw(rot);
-    if (sample.ms != 0 && now > sample.ms && now - sample.ms < 500) {
-        const float dt = static_cast<float>(now - sample.ms) / 1000.0f;
-        if (dt >= 0.005f) sample.rate = std::clamp(WrapRadians(target_yaw - sample.yaw) / dt, -3.0f, 3.0f);
+    // Measured over at least 40 ms, whatever the frame rate: at 240 FPS a frame is 4 ms on a whole-ms timer,
+    // and a turn rate taken frame to frame was mostly timer noise (or never updated below 5 ms), so the copy
+    // turned in jerks on a high-refresh screen.
+    constexpr uint32_t kRateWindowMs = 40;
+    if (sample.ms != 0 && now >= sample.ms && now - sample.ms < 500) {
+        if (now - sample.ms >= kRateWindowMs) {
+            const float dt = static_cast<float>(now - sample.ms) / 1000.0f;
+            sample.rate = std::clamp(WrapRadians(target_yaw - sample.yaw) / dt, -3.0f, 3.0f);
+            sample.yaw = target_yaw;
+            sample.ms = now;
+        }
     } else {
         sample.rate = 0.0f;
+        sample.yaw = target_yaw;
+        sample.ms = now;
     }
-    sample.yaw = target_yaw;
-    sample.ms = now;
     if (yaw_samples.size() > 256) yaw_samples.clear();
 
     if (!blend.teleport) {
