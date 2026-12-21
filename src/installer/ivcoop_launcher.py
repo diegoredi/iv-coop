@@ -21,8 +21,8 @@ LAUNCHER_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file_
 CONFIG = LAUNCHER_DIR / "update.local.json"
 STEAM_URI = "steam://rungameid/12210"
 # Launcher 1.x (no self-update) is revision 1. Bump with every launcher package published in a manifest.
-LAUNCHER_REVISION = 2
-LAUNCHER_VERSION = "2.0"
+LAUNCHER_REVISION = 3
+LAUNCHER_VERSION = "2.1"
 
 
 @dataclass
