@@ -36,8 +36,9 @@ public:
 private:
     struct Entity {
         common::protocol::WorldEntityState state;  // latest flags/model/seat + interpolated motion
-        net::SnapshotBuffer ped_buffer{16, 250};
-        net::VehicleSnapshotBuffer vehicle_buffer{16, 250};
+        // Shown at the present (sa-coop): batches come ~10x/s, so up to ~350 ms of dead reckoning.
+        net::SnapshotBuffer ped_buffer{16, 350};
+        net::VehicleSnapshotBuffer vehicle_buffer{16, 350};
     };
     std::unordered_map<uint16_t, Entity> entities_;
     net::RemoteClock clock_;

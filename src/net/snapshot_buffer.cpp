@@ -52,6 +52,20 @@ common::Quat NormalizeQuat(const common::Quat& q) noexcept {
     return {q.x * inv, q.y * inv, q.z * inv, q.w * inv};
 }
 
+common::Quat MultiplyQuat(const common::Quat& a, const common::Quat& b) noexcept {
+    return {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+            a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+}
+
+// Turned by a world-space rotation of axis*angle (radians).
+common::Quat TurnQuat(const common::Quat& q, const common::Vec3& axis, float angle) noexcept {
+    const float half = angle * 0.5f;
+    const float s = std::sin(half);
+    return MultiplyQuat({axis.x * s, axis.y * s, axis.z * s, std::cos(half)}, q);
+}
+
 common::Quat SlerpQuat(const common::Quat& raw_a, const common::Quat& raw_b, float t) noexcept {
     common::Quat a = NormalizeQuat(raw_a);
     common::Quat b = NormalizeQuat(raw_b);
@@ -186,6 +200,29 @@ std::optional<VehicleMotionSnapshot> VehicleSnapshotBuffer::Sample(uint64_t rend
         out.position.y += last.velocity.y * dt;
         out.position.z += last.velocity.z * dt;
         out.rotation = NormalizeQuat(last.rotation);
+        // Turn on as far as the position moved on (sa-coop's Quat::Turned): by the sent angular velocity, or
+        // else by the turn between the last two samples. Held at the last pose, a car in a curve pointed
+        // backwards along it until the next sample.
+        constexpr float kMaxTurnRate = 3.0f; // rad/s
+        common::Vec3 axis{};
+        float rate = 0.0f;
+        const auto& w = last.angular_velocity;
+        if (const float len = std::sqrt(w.x * w.x + w.y * w.y + w.z * w.z); len > 1e-4f) {
+            axis = {w.x / len, w.y / len, w.z / len};
+            rate = len;
+        } else if (samples_.size() >= 2) {
+            const auto& prev = samples_[samples_.size() - 2];
+            const float span = static_cast<float>(last.timestamp_ms - prev.timestamp_ms) / 1000.0f;
+            const auto a = NormalizeQuat(prev.rotation);
+            auto d = MultiplyQuat(NormalizeQuat(last.rotation), {-a.x, -a.y, -a.z, a.w}); // last = d * prev
+            if (d.w < 0.0f) d = {-d.x, -d.y, -d.z, -d.w};
+            const float sin_half = std::sqrt(std::max(0.0f, 1.0f - d.w * d.w));
+            if (span > 0.0f && span <= 0.5f && sin_half > 1e-5f) {
+                axis = {d.x / sin_half, d.y / sin_half, d.z / sin_half};
+                rate = 2.0f * std::acos(std::min(1.0f, d.w)) / span;
+            }
+        }
+        if (rate > 0.0f) out.rotation = NormalizeQuat(TurnQuat(out.rotation, axis, std::min(rate, kMaxTurnRate) * dt));
         if (elapsed_ms > 0 && elapsed_ms >= max_extrapolation_ms_) {
             out.velocity = {};
             out.angular_velocity = {};

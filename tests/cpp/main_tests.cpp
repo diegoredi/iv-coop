@@ -577,6 +577,23 @@ void TestSnapshotBuffers() {
     const auto relocated_vehicle = vbuf.Sample(325);
     CHECK(vbuf.Size() == 1 && relocated_vehicle && Near(relocated_vehicle->position.y, 500.0f) &&
           Near(relocated_vehicle->rotation.w, 1.0f));
+
+    // Past the newest sample the turn goes on too (shown at the present, as sa-coop does): 10 deg per 100 ms
+    // between the last two samples -> another 5 deg 50 ms later.
+    ivcoop::net::VehicleSnapshotBuffer turning;
+    const auto yaw_q = [](float deg) {
+        const float h = deg * 3.14159265f / 360.0f;
+        return ivcoop::common::Quat{0.0f, 0.0f, std::sin(h), std::cos(h)};
+    };
+    turning.Push({100, {0.0f, 0.0f, 0.0f}, yaw_q(0.0f), {0.0f, 1.0f, 0.0f}, {}});
+    turning.Push({200, {0.0f, 0.1f, 0.0f}, yaw_q(10.0f), {0.0f, 1.0f, 0.0f}, {}});
+    const auto ahead = turning.Sample(250);
+    CHECK(ahead && Near(ahead->rotation.z, yaw_q(15.0f).z, 1e-3f) && Near(ahead->position.y, 0.15f));
+    // A sent angular velocity wins over the estimate.
+    ivcoop::net::VehicleSnapshotBuffer spun;
+    spun.Push({100, {}, yaw_q(0.0f), {}, {0.0f, 0.0f, 1.0f}});
+    const auto spun_ahead = spun.Sample(200); // 1 rad/s for 0.1 s
+    CHECK(spun_ahead && Near(spun_ahead->rotation.z, std::sin(0.05f), 1e-3f));
 }
 
 void TestSessionPlayerAndVehicleServices() {

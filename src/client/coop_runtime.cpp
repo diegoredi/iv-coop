@@ -548,7 +548,9 @@ void CoopRuntime::TickWorldMirror(uint64_t now_ms) {
     if (world_mirror_on_) TraceOnce("world mirror on");
     bridge_->SetWorldMirror(world_mirror_on_); // per frame: density multipliers only last one frame
     if (!world_mirror_on_) return;
-    world_sync_.UpdateInterpolation(now_ms, 200); // batches arrive at ~10 Hz
+    // The host's world is shown where it is now, not 200 ms ago (sa-coop: position + velocity x age, turned
+    // by the turn rate): 200 ms behind plus the network put a car at 60 km/h 4-5 m off its place on the host.
+    world_sync_.UpdateInterpolation(now_ms, 0);
     if (world_sync_.Size() > 0) TraceOnce("mirror host entities");
     auto mirrored = world_sync_.Current();
     for (auto& entity : mirrored) {
