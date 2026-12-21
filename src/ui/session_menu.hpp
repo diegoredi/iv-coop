@@ -22,6 +22,7 @@ public:
     void SetVersion(std::string version, std::string revision);
     // "IV-COOP version X loaded - press F9" line, drawn while the menu is closed.
     void DrawLoadBanner() const;
+    void DrawLauncherOutdated() const; // old launcher: where to get the new one
     // The game's enter-vehicle key (F) was just pressed while the game window has focus.
     bool EnterVehiclePressed();
     // Y (mission key) was just pressed while the game window has focus.

@@ -129,5 +129,10 @@
   "launcher.error.artifact": "The downloaded plugin does not match the signed manifest.",
   "launcher.error.path": "A plugin or backup path was redirected. The update stopped.",
   "launcher.error.feed": "Could not check for or download an update from {feed}. This launcher did not start GTA IV.",
-  "launcher.error.system": "Could not update or start GTA IV ({detail})."
+  "launcher.error.system": "Could not update or start GTA IV ({detail}).",
+  "app.launcher_outdated": "Outdated IV-COOP launcher: get the new one at github.com/diegoredi/iv-coop/releases",
+  "launcher.status.self_update": "Downloading IV-COOP launcher {version}...",
+  "launcher.status.self_update_restart": "Launcher updated. Restarting...",
+  "launcher.status.self_update_skipped": "Could not update the launcher ({detail}). Continuing with the current version.",
+  "launcher.error.launcher_artifact": "The downloaded launcher does not match the signed manifest."
 }

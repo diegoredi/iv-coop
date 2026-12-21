@@ -16,6 +16,23 @@
 ---
 
 ## Último passo
+**2026-12-20 — Claude (Claude Code) — rev. 42: launcher 2.0 com auto-atualização, GitHub Releases sem IP — PROXMOX FORA DO AR (IP do CT103 mudou)**
+- **Pedido do usuário:** migrar o auto-update para o GitHub, mantendo o Proxmox para quem usa o launcher antigo; no GitHub nada com IP.
+- **Fato descoberto:** o launcher 1.x **não** se atualiza sozinho (só troca o `.asi`); quem o usa precisa baixar o 2.0 uma vez. O `.asi` do canal antigo avisa no jogo.
+- **Feito** (detalhes e passo a passo em `docs/AUTOUPDATE.md`, seção "Launcher 2.0"):
+  - `.asi` lê o relay de `plugins/ivcoop-launcher.txt` (gravado pelo launcher); ordem `IVCOOP_RELAY` → launcher → valor da build. Sem esse arquivo e com relay embutido (canal antigo), mostra por ~30 s o aviso `app.launcher_outdated`.
+  - Launcher 2.0 (`LAUNCHER_REVISION = 2`): vários feeds (GitHub primeiro, espelho `beta/v2/` com CA própria de reserva), `relay` no `update.local.json`, auto-atualização pelo campo `launcher` do manifesto (`src/installer/ivcoop_selfupdate.py`; preserva config, CA e chave locais).
+  - Manifesto: campos opcionais `channel` e `launcher` (o 1.x ignora). Troca de canal aceita a mesma revisão com conteúdo diferente.
+  - `publish_update.py`: `--channel`, `--launcher-zip/--launcher-revision/--launcher-version`. `build_launcher.py`: CA opcional (pacote público sem CA).
+  - 7 testes novos (feeds, relay, canais, pacote do launcher, extração segura, cópia que preserva a config).
+- **Publicado (rev. 42, `0.1.41-phase3-beta`):**
+  - **GitHub:** release `v0.1.41-rev42` (`.asi` sem relay, launcher 2.0 público, `latest.json` canal v2). **Verificado** de ponta a ponta pelo código do launcher (assinatura, SHA do `.asi` e do zip). Conferido que nenhum arquivo público contém o IP.
+  - **Proxmox:** `beta/` (canal antigo, `.asi` com relay), `beta/v2/` (cópia do GitHub) e `beta/ivcoop-launcher-2.0.zip` (pacote privado com os dois feeds, CA e relay; é o que o dono manda aos jogadores). Arquivos enviados, mas **não verificados pela URL pública** porque o servidor está inacessível (abaixo).
+- **PROBLEMA ABERTO:** o CT103 está em `ip=dhcp` e recebeu outro endereço na LAN; o roteador continua encaminhando UDP 7788 e TCP 18080/18443 para o endereço antigo (`<IP_CT103>`). Resultado: **feed do Proxmox e relay fora do ar para todos** (não foi causado pela rev. 42). Correção proposta, aguardando autorização do usuário: fixar o CT103 no endereço antigo (que está livre) com `pct set 103 -net0 ...,ip=<IP_CT103>/24,gw=<GATEWAY_LAN>`. Depois disso, verificar `beta/`, `beta/v2/` e o zip privado pela URL pública.
+- **Cache do CMake:** ficou com `IVCOOP_DEFAULT_RELAY` vazio (build pública). Para o canal antigo, reconfigure com o relay.
+- **Não verificado:** auto-atualização real do executável empacotado (só testes com o código); aviso no jogo; nada testado no jogo.
+
+### Passo anterior — rev. 41 (Claude, 2026-12-20)
 **2026-12-20 — Claude (Claude Code) — rev. 41: barcos e helicópteros + README em inglês**
 - **Pedidos do usuário:** "Barcos e helicópteros" e "coloque em inglês o README que está no GitHub".
 - **Sem mudar o protocolo** (compatível com as revs. 38–40): quem recebe classifica o veículo pelo modelo (`IS_THIS_MODEL_A_HELI`/`IS_THIS_MODEL_A_BOAT`, cache por modelo em `ClassOfVehicle`).
@@ -232,8 +249,9 @@
 - **Repositório git:** branch `main`, público em **https://github.com/diegoredi/iv-coop** (licença MIT, `CONTRIBUTING.md`) desde 2026-12-20. Autor dos commits: e-mail noreply do GitHub (configurado no `.git/config` local); não use e-mail pessoal. Antes de cada push, confira que nada de `.cache/`, chaves, senhas ou IPs reais entrou (ver `.cache/ivcoop-publisher/servers.local.md`). Faça commit a cada tarefa concluída. As builds chegam aos jogadores pelo feed do launcher, não pelo git.
 - **Build:** `cmake --preset win32-release` + `cmake --build --preset win32-release` gera `build/win32-release/Release/ivcoop.asi` (Win32/x86). Testes: `ctest --preset win32-release`, `python tools/fsd_check.py`, `python -m pytest tests`. Tudo passava em 2026-12-20 (validado: o código atual reproduz o SHA da rev. 30).
 - **Endereços reais (IP público, Proxmox, CT103, roteador):** só no arquivo local `.cache/ivcoop-publisher/servers.local.md` (fora do git). Os documentos usam os marcadores `<IP_PUBLICO>`, `<IP_PROXMOX>`, `<IP_CT103>` e `<GATEWAY_LAN>`.
+- **Launcher 2.0 / GitHub Releases (desde a rev. 42):** canal principal no GitHub, espelho em `beta/v2/`, canal antigo em `beta/` para o launcher 1.x. Ver `docs/AUTOUPDATE.md`.
 - **Feed de atualização (launcher):** container **CT103 `ivcoop-updates`** no Proxmox `<IP_PROXMOX>` (SSH com chave), arquivos em `/srv/ivcoop-updates/beta/`. URL pública: `https://<IP_PUBLICO>:18443/ivcoop/beta/latest.json` (CA interna do Caddy). Chave de assinatura: `.cache/ivcoop-publisher/signing/release-private.pem`. Revisões assinadas ficam em `dist/proxmox/beta-revision-N/`. Passo a passo em `docs/AUTOUPDATE.md` e na seção "Publicar uma revisão" abaixo.
-- **Revisão publicada e verificada atualmente:** **41** (`0.1.40-phase3-beta`, SHA-256 `67bb06a6facacdb10efe3067e7dd496933b2a34f06c67186fc8d8b717f967c2b`), **protocolo 5** (compatível com as revs. 38–40). Build local em `build/win32-release/Release/ivcoop.asi`, artefato assinado em `dist/proxmox/beta-revision-41/` e espelho em `dist/proxmox/feed/`.
+- **Revisão publicada e verificada atualmente:** **42** (`0.1.41-phase3-beta`), **protocolo 5**, em dois canais: GitHub `v0.1.41-rev42` (`.asi` sem relay, SHA `a6c6a752…a808`) + espelho `beta/v2/`, e canal antigo `beta/` (`.asi` com relay, SHA `f96413ff…dbcb1`). Artefatos em `dist/github/release-42/` e `dist/proxmox/beta-revision-42/`; launcher 2.0 privado em `dist/proxmox/ivcoop-launcher-2.0.zip` e espelho em `dist/proxmox/feed/`.
 - **`src/game/rage_game_bridge.cpp` foi reconstruído na rev. 40** depois de ser zerado (ver "Último passo"): parte das funções foi reescrita e precisa de teste geral no jogo.
 - **Mudanças da rev. 34:** desfazer completo de cheats (armas, carro gerado, clima); cover do parceiro.
 - **Mudanças da rev. 33:** experimento local (tecla = no F9) com parceiros como player peds via `CREATE_PLAYER`.
@@ -273,6 +291,11 @@
 - [ ] Assento recusado pelo host: o convidado sai/cancela a entrada (`LeaveLocalVehicleSeat`, reescrita).
 - [ ] Polícia em carros: com procurado, viatura persegue o parceiro, passageiro atira de dentro (nos dois PCs), e os policiais descem quando o carro do parceiro para perto.
 - [ ] Traçante do tiro do parceiro aparece sem causar dano extra.
+
+**Rev. 42: launcher 2.0**
+- [ ] Launcher 1.x: baixa a rev. 42 do Proxmox e o jogo mostra o aviso "Launcher do IV-COOP desatualizado"; relay continua funcionando.
+- [ ] Launcher 2.0 (zip privado): atualiza pelo GitHub, grava `plugins/ivcoop-launcher.txt` e o log mostra `Relay: ... (from the launcher)`.
+- [ ] Auto-atualização: publicar um launcher de revisão 3 e conferir que o 2.0 se substitui e reabre sozinho, mantendo `update.local.json`.
 
 **Rev. 41: barcos e helicópteros**
 - [ ] Helicóptero do parceiro: decola, paira, inclina e pousa igual nas duas telas, com a hélice girando; o passageiro voa junto sem tremer.
@@ -374,6 +397,7 @@
 6. Seguir o roadmap do `MASTER_PROMPT.md` e do `docs/FEATURE_PARITY_MATRIX.md`.
 
 ## Pendências conhecidas
+- **CT103 em DHCP (2026-12-20):** mudou de endereço e o encaminhamento de portas do roteador ficou apontando para o antigo; feed e relay fora do ar até fixar o IP (ver "Último passo").
 - **Crash do host ao entrar um parceiro (rev. 25):** provavelmente resolvido (a guarda SEH da rev. 26 e a troca da nativa `0x6C321179` na rev. 27). Neste PC, como convidado, as entradas das revs. 29 e 30 seguiram normalmente; falta confirmar pelo log do lado do host.
 - **Queda da sessão na rev. 30 (2026-12-20 01:03):** o convidado registrou `Lost connection to host` cerca de 3,5 min após entrar. Precisa do `ivcoop.log` do host.
 - **Validação no motor RAGE:** o restauro das armas depende da transição de morte e controle da campanha. A fluidez no carro ainda precisa ser conferida com um passageiro em conexão real.
@@ -395,6 +419,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-20 — Claude — Launcher 2.0 (vários feeds, relay pela config local, auto-atualização pelo manifesto), `.asi` lê o relay do launcher e avisa o launcher antigo, manifesto com `channel`/`launcher`; publicada **rev. 42** no GitHub (sem IP, verificado) e no Proxmox (canal antigo + espelho v2 + zip privado; não verificado: CT103 inacessível por troca de IP via DHCP) — build sem avisos/CTest/42 pytest/FSD — `src/client/dllmain.cpp`, `src/ui/session_menu.*`, `src/installer/ivcoop_update.py`, `src/installer/ivcoop_launcher.py`, `src/installer/ivcoop_selfupdate.py`, `src/installer/ivcoop_desktop.py`, `tools/publish_update.py`, `tools/build_launcher.py`, `tests/test_launcher.py`, `data/locales/*`, `docs/AUTOUPDATE.md`.
 - 2026-12-20 — Claude — Fase 2: barcos (água cuida da altura/inclinação, âncora parado) e helicópteros (seguem o piloto no ar, hélice forçada) nas réplicas e no tráfego espelhado, sem mudar o protocolo; README em inglês (`README.pt-BR.md` com o original). Publicada **rev. 41** (`0.1.40-phase3-beta`). Build/CTest/35 pytest/FSD, assinatura/SHA pela URL pública ok; commit e push; **não testado no jogo** — `src/game/replica_motion.hpp`, `src/game/rage_game_bridge.cpp`, `src/game/signatures/native_ids.hpp`, `tests/cpp/main_tests.cpp`, `README.md`, `README.pt-BR.md`, `dist/proxmox/beta-revision-41/`.
 - 2026-12-20 — Claude — Projeto publicado como open source em github.com/diegoredi/iv-coop (público): licença MIT, `CONTRIBUTING.md`, seções de contribuição/licença/aviso no README; autor dos commits trocado pelo e-mail noreply do GitHub — pytest 35/FSD ok (só documentos) — `LICENSE`, `CONTRIBUTING.md`, `README.md`.
 - 2026-12-20 — Claude — IPs, usuário root, caminho pessoal e modelo do roteador trocados por marcadores nos documentos versionados; valores reais em `.cache/ivcoop-publisher/servers.local.md`; commit inicial refeito sem eles — pytest 35/FSD ok (só documentos mudaram) — `HANDOFF.md`, `docs/RELAY.md`.

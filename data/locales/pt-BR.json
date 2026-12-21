@@ -129,5 +129,10 @@
   "launcher.error.artifact": "O plugin baixado não corresponde ao manifesto assinado.",
   "launcher.error.path": "A pasta de plugins ou de backup foi redirecionada. A atualização foi interrompida.",
   "launcher.error.feed": "Não foi possível consultar ou baixar a atualização em {feed}. O GTA IV não foi aberto por este launcher.",
-  "launcher.error.system": "Falha ao atualizar ou abrir o GTA IV ({detail})."
+  "launcher.error.system": "Falha ao atualizar ou abrir o GTA IV ({detail}).",
+  "app.launcher_outdated": "Launcher do IV-COOP desatualizado: baixe o novo em github.com/diegoredi/iv-coop/releases",
+  "launcher.status.self_update": "Baixando o launcher {version} do IV-COOP...",
+  "launcher.status.self_update_restart": "Launcher atualizado. Reabrindo...",
+  "launcher.status.self_update_skipped": "Não foi possível atualizar o launcher ({detail}). Continuando com a versão atual.",
+  "launcher.error.launcher_artifact": "O launcher baixado não corresponde ao manifesto assinado."
 }

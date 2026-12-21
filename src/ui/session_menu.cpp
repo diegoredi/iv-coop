@@ -56,6 +56,12 @@ void SessionMenu::DrawLoadBanner() const {
     DrawLine(y, locale_.Get("app.title") + "  " + version_label_ + "  -  " + locale_.Get("app.loaded_hint"));
 }
 
+void SessionMenu::DrawLauncherOutdated() const {
+    if (open_) return;
+    float y = 0.82f;
+    DrawLine(y, locale_.Get("app.launcher_outdated"), {255, 200, 80, 255});
+}
+
 void SessionMenu::DrawNotice(const std::string& player_name, const std::string& message_key) const {
     float y = 0.86f;
     DrawLine(y, player_name + " " + locale_.Get(message_key), {255, 200, 80, 255});

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src" / "installer"))
 
 from ivcoop_installer import load_manifest  # noqa: E402
-from ivcoop_update import MAX_PLUGIN_BYTES, atomic_write, decode_manifest  # noqa: E402
+from ivcoop_update import MAX_LAUNCHER_BYTES, MAX_PLUGIN_BYTES, atomic_write, decode_manifest  # noqa: E402
 
 
 def generate_keys(private_path: Path, public_path: Path) -> None:
@@ -43,7 +43,11 @@ def build_marker(version: str, revision: int) -> bytes:
 
 
 def prepare_release(asi: Path, private_path: Path, out_dir: Path, version: str, revision: int,
-                    *, require_build_marker: bool = True) -> tuple[Path, Path]:
+                    *, require_build_marker: bool = True, channel: str | None = None,
+                    launcher_zip: Path | None = None, launcher_revision: int | None = None,
+                    launcher_version: str | None = None) -> tuple[Path, Path]:
+    """Sign latest.json for one channel. channel=None is the 1.x Proxmox feed; "v2" is GitHub (+ mirror),
+    which may also carry the launcher package for self-update."""
     key = serialization.load_pem_private_key(private_path.read_bytes(), password=None)
     if not isinstance(key, Ed25519PrivateKey):
         raise ValueError("Expected an Ed25519 private key.")
@@ -66,6 +70,21 @@ def prepare_release(asi: Path, private_path: Path, out_dir: Path, version: str, 
         "size": len(binary),
         "game_versions": load_manifest()["supported_game_versions"],
     }
+    if channel:
+        release["channel"] = channel
+    launcher_data = None
+    if launcher_zip is not None:
+        launcher_data = launcher_zip.read_bytes()
+        if not launcher_data.startswith(b"PK") or len(launcher_data) > MAX_LAUNCHER_BYTES or not launcher_revision:
+            raise ValueError("Expected a launcher zip and its revision.")
+        launcher_digest = hashlib.sha256(launcher_data).hexdigest()
+        release["launcher"] = {
+            "revision": launcher_revision,
+            "version": launcher_version or str(launcher_revision),
+            "asset": f"ivcoop-launcher-{launcher_revision}-{launcher_digest}.zip",
+            "sha256": launcher_digest,
+            "size": len(launcher_data),
+        }
     payload = json.dumps(release, sort_keys=True, separators=(",", ":")).encode("utf-8")
     envelope = json.dumps({
         "payload": base64.b64encode(payload).decode("ascii"),
@@ -80,6 +99,8 @@ def prepare_release(asi: Path, private_path: Path, out_dir: Path, version: str, 
         if old["revision"] >= revision and old != release:
             raise ValueError("Publish a revision greater than the current release's revision.")
     atomic_write(asset_path, binary)
+    if launcher_data is not None:
+        atomic_write(out_dir / release["launcher"]["asset"], launcher_data)
     atomic_write(latest_path, envelope)
     return asset_path, latest_path
 
@@ -96,12 +117,19 @@ def main() -> int:
     build.add_argument("--revision", type=int, required=True)
     build.add_argument("--out-dir", type=Path, required=True)
     build.add_argument("--asi", type=Path, default=ROOT / "build" / "win32-release" / "Release" / "ivcoop.asi")
+    build.add_argument("--channel", help='omit for the 1.x Proxmox feed; "v2" for GitHub and its mirror')
+    build.add_argument("--launcher-zip", type=Path, help="public launcher package offered for self-update")
+    build.add_argument("--launcher-revision", type=int)
+    build.add_argument("--launcher-version")
     args = parser.parse_args()
     if args.command == "generate-key":
         generate_keys(args.private_key, args.public_key)
         print(args.public_key)
     else:
-        asset, manifest = prepare_release(args.asi, args.private_key, args.out_dir, args.version, args.revision)
+        asset, manifest = prepare_release(args.asi, args.private_key, args.out_dir, args.version, args.revision,
+                                          channel=args.channel, launcher_zip=args.launcher_zip,
+                                          launcher_revision=args.launcher_revision,
+                                          launcher_version=args.launcher_version)
         print(asset)
         print(manifest)
     return 0

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import urllib.error
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -19,18 +20,37 @@ from ivcoop_installer import Locale, detect_gtaiv_installs, is_gtaiv_running, lo
 LAUNCHER_DIR = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 CONFIG = LAUNCHER_DIR / "update.local.json"
 STEAM_URI = "steam://rungameid/12210"
+# Launcher 1.x (no self-update) is revision 1. Bump with every launcher package published in a manifest.
+LAUNCHER_REVISION = 2
+LAUNCHER_VERSION = "2.0"
 
 
-def read_settings(path: Path) -> tuple[str, Path, Path | None, Path | None]:
+@dataclass
+class Settings:
+    feeds: list[tuple[str, Path | None]]  # (manifest URL, HTTPS authority file or None for the system store)
+    public_key: Path
+    game_dir: Path | None
+    relay: str | None
+
+
+def read_settings(path: Path) -> Settings:
+    """update.local.json: {"feeds": [{"url": ..., "ca_cert": ...}, ...], "public_key": ..., "relay": "host:port",
+    "game_dir": ...}. The 1.x form {"feed_url": ..., "ca_cert": ...} is still accepted."""
     data = json.loads(path.read_text(encoding="utf-8"))
     base = path.resolve().parent
-    feed = data["feed_url"]
+    entries = data["feeds"] if "feeds" in data else [{"url": data["feed_url"], "ca_cert": data.get("ca_cert")}]
+    feeds: list[tuple[str, Path | None]] = []
+    for entry in entries:
+        url, ca = entry["url"], entry.get("ca_cert")
+        if not isinstance(url, str) or not url or (ca is not None and not isinstance(ca, str)):
+            raise ValueError(path)
+        feeds.append((url, (base / ca).resolve() if ca else None))
     key = data["public_key"]
     game = data.get("game_dir")
-    ca = data.get("ca_cert")
-    if not isinstance(feed, str) or not feed or not isinstance(key, str) or not key:
+    relay = data.get("relay")
+    if not feeds or not isinstance(key, str) or not key or (relay is not None and not isinstance(relay, str)):
         raise ValueError(path)
-    return feed, (base / key).resolve(), (base / game).resolve() if game else None, (base / ca).resolve() if ca else None
+    return Settings(feeds, (base / key).resolve(), (base / game).resolve() if game else None, relay or None)
 
 
 def resolve_game_dir(game_dir: Path | None, command: list[str]) -> Path | None:
@@ -179,25 +199,43 @@ def main(
         return 1
 
     try:
+        import ivcoop_selfupdate as selfupdate
         from ivcoop_dependencies import dependency_issues, ensure_dependencies, require_no_issues
-        from ivcoop_update import UpdateError, update_before_launch, validate_game
+        from ivcoop_update import UpdateError, apply_release, fetch_from_feeds, validate_game
     except ImportError:
         return fail("launcher.error.requirements")
 
     try:
-        feed, key, configured_game, ca_cert = read_settings(args.config)
+        settings = read_settings(args.config)
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return fail("launcher.error.config", path=args.config.resolve())
-    game_dir = resolve_game_dir(args.game_dir or configured_game, command)
+    feed = settings.feeds[0][0]
+    game_dir = resolve_game_dir(args.game_dir or settings.game_dir, command)
     if game_dir is None:
         return fail("launcher.error.game_dir")
+    if selfupdate.is_packaged():
+        selfupdate.cleanup(LAUNCHER_DIR)
 
     manifest = load_manifest()
 
-    def prepare() -> None:
+    def prepare() -> bool:
+        """Returns False when a new launcher was staged and takes over (this one must exit)."""
         validate_game(game_dir, manifest["supported_game_versions"])
         ensure_dependencies(game_dir, manifest, locale, progress, run_runtime_installer)
-        update_before_launch(game_dir, feed, key, manifest["supported_game_versions"], progress, ca_cert=ca_cert)
+        fetched = fetch_from_feeds(settings.feeds, settings.public_key, progress)
+        package = selfupdate.wanted(fetched.release, LAUNCHER_REVISION)
+        if package and not args.elevated_worker and selfupdate.is_packaged():
+            try:
+                staged = selfupdate.stage(package, fetched.feed, fetched.download, LAUNCHER_DIR, progress)
+            except selfupdate.SelfUpdateError as exc:
+                progress("launcher.status.self_update_skipped", detail=locale.t(exc.key, **exc.details))
+            else:
+                progress("launcher.status.self_update_restart")
+                selfupdate.start_finisher(staged, LAUNCHER_DIR, sys.argv[1:])
+                return False
+        apply_release(game_dir, fetched, manifest["supported_game_versions"], progress, relay=settings.relay,
+                      launcher_revision=LAUNCHER_REVISION)
+        return True
 
     try:
         if args.elevated_worker:
@@ -205,7 +243,8 @@ def main(
             return 0
         with launch_lock():
             try:
-                prepare()
+                if not prepare():
+                    return 0
             except PermissionError:
                 if os.name != "nt":
                     raise

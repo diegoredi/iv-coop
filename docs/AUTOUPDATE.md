@@ -46,3 +46,37 @@ python tools/build_launcher.py --client-dir dist/proxmox/client --output dist/pr
 Para apenas conferir a atualização com o jogo fechado, execute `python src/installer/ivcoop_launcher.py --update-only`.
 
 O servidor precisa estar acessível quando o launcher iniciar. Se uma atualização válida ainda estiver sendo publicada, mantenha o `latest.json` anterior disponível até o envio do novo binário terminar. A versão local anterior fica em `ivcoop_backup/previous_ivcoop.asi` após uma troca.
+
+## Launcher 2.0, GitHub Releases e o canal antigo (desde a rev. 42)
+
+Há dois canais assinados com a mesma chave:
+
+- **v2 (principal):** GitHub Releases (`https://github.com/diegoredi/iv-coop/releases/latest/download/latest.json`), com uma cópia idêntica em `/srv/ivcoop-updates/beta/v2/` no servidor próprio como reserva. O manifesto tem `"channel": "v2"` e o campo `launcher` (pacote zip, revisão, SHA-256). O `.asi` deste canal é compilado **sem** relay padrão (`-DIVCOOP_DEFAULT_RELAY=`), para não publicar nenhum endereço.
+- **Antigo (launcher 1.x):** `/srv/ivcoop-updates/beta/latest.json`, sem `channel`, com o `.asi` compilado **com** o relay embutido. O launcher 1.x não sabe se atualizar; esse `.asi` mostra no jogo um aviso para baixar o launcher 2.0.
+
+O launcher 2.0 lê `update.local.json`:
+
+```json
+{
+  "feeds": [
+    {"url": "https://github.com/diegoredi/iv-coop/releases/latest/download/latest.json"},
+    {"url": "https://<servidor>/ivcoop/beta/v2/latest.json", "ca_cert": "ivcoop-ca.crt"}
+  ],
+  "public_key": "release-public.pem",
+  "relay": "<servidor>:7788"
+}
+```
+
+- Tenta os feeds em ordem (rede, TLS ou cópia inválida passam para o próximo).
+- Antes de abrir o jogo grava `plugins/ivcoop-launcher.txt` (`launcher=<revisão>`, `relay=<host:porta>`), que o `.asi` lê. Ordem do relay no `.asi`: `IVCOOP_RELAY`, depois o launcher, depois o valor embutido na build.
+- Se o manifesto oferece um launcher de revisão maior que `LAUNCHER_REVISION` (`src/installer/ivcoop_launcher.py`), baixa o zip, confere o SHA-256, extrai em `.update-staging/` e o executável novo (`--finish-update`) substitui os arquivos depois que o antigo fecha. `update.local.json`, `ivcoop-ca.crt` e `release-public.pem` locais nunca são trocados.
+- A troca de canal aceita a mesma revisão com conteúdo diferente; revisão menor continua recusada.
+
+Pacotes do launcher: o **público** (GitHub) leva um `update.local.json` só com o feed do GitHub e sem relay; o **privado** (distribuído pelo dono do servidor) leva os dois feeds, o certificado da CA e o relay. Os programas são os mesmos.
+
+### Publicar uma revisão nos dois canais
+
+1. Compile duas vezes com a mesma versão/revisão: com `"-DIVCOOP_DEFAULT_RELAY=<servidor>:7788"` (canal antigo) e com `"-DIVCOOP_DEFAULT_RELAY="` (v2). Guarde cada `ivcoop.asi`.
+2. Canal antigo: `python tools/publish_update.py prepare ... --asi <asi com relay> --out-dir dist/proxmox/beta-revision-N` (copie antes o `latest.json` anterior) e envie para `beta/`.
+3. v2: `python tools/publish_update.py prepare ... --asi <asi sem relay> --channel v2 --out-dir dist/github/release-N` e, quando houver launcher novo, `--launcher-zip <zip público> --launcher-revision <R> --launcher-version <V>` (aumente `LAUNCHER_REVISION` no código antes de gerar o zip). Envie os arquivos para `beta/v2/` e crie a release: `gh release create v<versão>-revN dist/github/release-N/* --latest`.
+4. Confira os dois feeds com `fetch_release` do `ivcoop_update.py` e o SHA-256 dos arquivos.

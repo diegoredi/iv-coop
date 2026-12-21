@@ -175,16 +175,53 @@ extern "C" __declspec(dllexport) const char ivcoop_build_marker[] =
 #define IVCOOP_DEFAULT_RELAY ""
 #endif
 
-// IVCOOP_RELAY="host[:port]" overrides the relay baked in at build time
-// (-DIVCOOP_DEFAULT_RELAY=...); "off" disables it and hosts directly.
-void ConfigureRelay(client::CoopRuntime& runtime) {
+// Written by the launcher (2.0+) before each start: plugins/ivcoop-launcher.txt with "key=value" lines
+// (relay=host:port, launcher=<revision>). Public builds carry no relay address; it comes from here.
+struct LauncherSettings {
+    bool present = false;
+    std::string relay;
+    std::string revision;
+};
+
+LauncherSettings ReadLauncherSettings() {
+    LauncherSettings settings;
+    const auto game_dir = ModuleDirectory(nullptr);
+    if (game_dir.empty()) return settings;
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, (game_dir / "plugins" / "ivcoop-launcher.txt").c_str(), L"rb") != 0 || !file) return settings;
+    settings.present = true;
+    char line[256]{};
+    while (std::fgets(line, sizeof(line), file)) {
+        std::string text(line);
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+        const auto equals = text.find('=');
+        if (equals == std::string::npos) continue;
+        const auto key = text.substr(0, equals);
+        const auto value = text.substr(equals + 1);
+        if (key == "relay" && value.size() < 128) settings.relay = value;
+        if (key == "launcher" && value.size() < 16) settings.revision = value;
+    }
+    std::fclose(file);
+    return settings;
+}
+
+// IVCOOP_RELAY="host[:port]" overrides everything; then the launcher's relay=...; then the relay baked
+// in at build time (-DIVCOOP_DEFAULT_RELAY=..., only the legacy Proxmox channel). "off" disables it.
+void ConfigureRelay(client::CoopRuntime& runtime, const LauncherSettings& launcher) {
     using common::logging::LogInfo;
     using common::logging::LogWarn;
     std::string value = ReadEnvironment("IVCOOP_RELAY");
-    const bool from_env = !value.empty();
-    if (!from_env) value = IVCOOP_DEFAULT_RELAY;
+    const char* source = " (from IVCOOP_RELAY).";
+    if (value.empty() && !launcher.relay.empty()) {
+        value = launcher.relay;
+        source = " (from the launcher).";
+    }
+    if (value.empty()) {
+        value = IVCOOP_DEFAULT_RELAY;
+        source = " (build default).";
+    }
     if (value.empty() || value == "off" || value == "0" || value == "none") {
-        LogInfo("Relay: disabled" + std::string(from_env ? " by IVCOOP_RELAY." : " (none configured in this build)."));
+        LogInfo("Relay: disabled" + std::string(value.empty() ? " (none configured)." : source));
         return;
     }
     std::string host = value;
@@ -199,7 +236,7 @@ void ConfigureRelay(client::CoopRuntime& runtime) {
         port = static_cast<uint16_t>(parsed);
     }
     runtime.SetRelayEndpoint(host, port);
-    LogInfo("Relay: " + host + ":" + std::to_string(port) + (from_env ? " (from IVCOOP_RELAY)." : " (build default)."));
+    LogInfo("Relay: " + host + ":" + std::to_string(port) + source);
 }
 
 class ClientPlugin {
@@ -208,7 +245,12 @@ public:
         const bool ready = bridge_->Refresh();
         if (!initialized_) {
             runtime_.Initialize(bridge_);
-            ConfigureRelay(runtime_);
+            const auto launcher = ReadLauncherSettings();
+            common::logging::LogInfo(launcher.present ? "Launcher " + launcher.revision + " settings found."
+                                                      : std::string("No launcher 2.0 settings (old launcher or manual install)."));
+            // Players of the old Proxmox launcher (it cannot update itself) are told to get the new one.
+            launcher_outdated_ = !launcher.present && std::strlen(IVCOOP_DEFAULT_RELAY) != 0;
+            ConfigureRelay(runtime_, launcher);
             initialized_ = true;
             common::logging::LogInfo("Game tick reached; co-op runtime initialized (episode " +
                                      std::string(common::EpisodeCode(bridge_->GetCurrentEpisode())) + ").");
@@ -221,6 +263,7 @@ public:
             banner_until_ms_ = GetTickCount64() + 8000; // shown for a few seconds after the game loads
         }
         if (ready && GetTickCount64() < banner_until_ms_) menu_.DrawLoadBanner();
+        if (ready && launcher_outdated_ && GetTickCount64() < banner_until_ms_ + 22000) menu_.DrawLauncherOutdated();
         if (const auto notice = runtime_.ActiveNotice(); ready && notice) menu_.DrawNotice(notice->player_name, notice->message_key);
         if (enter_pressed && !entering_traffic) runtime_.TryEnterPartnerVehicle(); // F: ride along, nearest door
         if (ready && menu_.MissionKeyPressed()) runtime_.OnMissionKey();         // Y: skip vote / pull partners
@@ -334,6 +377,7 @@ private:
     uint64_t next_listener_attempt_ms_ = 0;
     bool initialized_ = false;
     uint64_t banner_until_ms_ = 0;
+    bool launcher_outdated_ = false;
     uint64_t next_crash_filter_check_ms_ = 0;
     bool listening_ = false;
 };

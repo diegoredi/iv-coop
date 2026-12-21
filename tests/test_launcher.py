@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 import unittest
+import urllib.error
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -19,6 +20,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import ivcoop_installer as installer  # noqa: E402
 import ivcoop_launcher as launcher  # noqa: E402
 import ivcoop_dependencies as dependencies  # noqa: E402
+import ivcoop_selfupdate as selfupdate  # noqa: E402
 import ivcoop_update as updater  # noqa: E402
 import publish_update as publisher  # noqa: E402
 from ivcoop_installer import uninstall_mod  # noqa: E402
@@ -67,10 +69,11 @@ class LauncherTests(unittest.TestCase):
         binary_types = {b"InitializeASI": b"FusionFix", b"IsUltimateASILoader": b"Existing loader", None: b"Visual C++ x86"}
         return path.is_file() and path.read_bytes() == binary_types[required_export]
 
-    def publish(self, revision: int, binary: bytes) -> str:
+    def publish(self, revision: int, binary: bytes, **options) -> str:
         self.asi_source.write_bytes(binary)
-        asset, manifest = publisher.prepare_release(self.asi_source, self.private_key, self.out, f"0.1.{revision}", revision,
-                                                    require_build_marker=False)
+        out = options.pop("out", self.out)
+        asset, manifest = publisher.prepare_release(self.asi_source, self.private_key, out, f"0.1.{revision}", revision,
+                                                    require_build_marker=False, **options)
         self.files[asset.name] = asset.read_bytes()
         self.files[manifest.name] = manifest.read_bytes()
         return asset.name
@@ -307,3 +310,129 @@ class LauncherTests(unittest.TestCase):
         self.update()
         uninstall_mod(self.game, skip_process_check=True)
         self.assertEqual(self.plugin.read_bytes(), b"MZ original local plugin")
+
+    # ---- Launcher 2.0: several feeds, relay settings for the .asi, channels, self-update package ----
+
+    def test_reads_v2_settings_and_still_accepts_1x_config(self) -> None:
+        legacy = launcher.read_settings(self.config)
+        self.assertEqual(legacy.feeds, [(self.url, None)])
+        self.assertIsNone(legacy.relay)
+        (self.config.parent / "ca.crt").write_text("ca")
+        self.config.write_text(json.dumps({
+            "feeds": [{"url": self.url}, {"url": "https://mirror.example.test/v2/latest.json", "ca_cert": "ca.crt"}],
+            "public_key": str(self.public_key), "relay": "relay.example.test:7788",
+        }), encoding="utf-8")
+        settings = launcher.read_settings(self.config)
+        self.assertEqual([url for url, _ in settings.feeds], [self.url, "https://mirror.example.test/v2/latest.json"])
+        self.assertEqual(settings.feeds[1][1], (self.config.parent / "ca.crt").resolve())
+        self.assertEqual(settings.relay, "relay.example.test:7788")
+
+    def test_falls_back_to_the_mirror_when_the_first_feed_fails(self) -> None:
+        self.publish(1, b"MZ mirrored")
+        mirror = "https://mirror.example.test/v2/latest.json"
+
+        def fetch(url, limit):
+            if url.startswith("https://updates.example.test/"):
+                raise urllib.error.URLError("offline")
+            return self.files[url.rsplit("/", 1)[-1]]
+
+        self.fetch.side_effect = fetch
+        fetched = updater.fetch_from_feeds([(self.url, None), (mirror, None)], self.public_key, Mock())
+        self.assertEqual(fetched.feed, mirror)
+        self.assertEqual(updater.apply_release(self.game, fetched, ["1.2.0.59"], Mock()), "0.1.1")
+        self.assertEqual(self.plugin.read_bytes(), b"MZ mirrored")
+        # With every feed down, the last network error is reported.
+        self.fetch.side_effect = lambda url, limit: (_ for _ in ()).throw(urllib.error.URLError("down"))
+        with self.assertRaises(urllib.error.URLError):
+            updater.fetch_from_feeds([(self.url, None), (mirror, None)], self.public_key, Mock())
+
+    def test_launcher_writes_relay_settings_for_the_plugin_only_on_change(self) -> None:
+        self.publish(1, b"MZ public build")
+        settings_file = self.game / updater.LAUNCHER_SETTINGS
+        updater.update_before_launch(self.game, self.url, self.public_key, ["1.2.0.59"], Mock(),
+                                     relay="relay.example.test:7788", launcher_revision=2)
+        self.assertEqual(settings_file.read_text(), "launcher=2\nrelay=relay.example.test:7788\n")
+        stamp = settings_file.stat().st_mtime_ns
+        updater.update_before_launch(self.game, self.url, self.public_key, ["1.2.0.59"], Mock(),
+                                     relay="relay.example.test:7788", launcher_revision=2)
+        self.assertEqual(settings_file.stat().st_mtime_ns, stamp)
+        updater.update_before_launch(self.game, self.url, self.public_key, ["1.2.0.59"], Mock(), launcher_revision=2)
+        self.assertEqual(settings_file.read_text(), "launcher=2\n")
+        with self.assertRaisesRegex(updater.UpdateError, "launcher.error.config"):
+            updater.update_before_launch(self.game, self.url, self.public_key, ["1.2.0.59"], Mock(),
+                                         relay="bad host\nrelay=x", launcher_revision=2)
+        uninstall_mod(self.game, skip_process_check=True)
+        self.assertFalse(settings_file.exists())
+
+    def test_switching_channel_accepts_the_same_revision_built_differently(self) -> None:
+        self.publish(3, b"MZ proxmox build with relay")
+        self.update()
+        v2 = self.out.parent / "v2"
+        self.publish(3, b"MZ public build", out=v2, channel="v2")
+        self.assertEqual(self.update(), "0.1.3")
+        self.assertEqual(self.plugin.read_bytes(), b"MZ public build")
+        # Inside one channel, reusing a revision for different content is still refused.
+        self.publish(3, b"MZ tampered", out=v2.parent / "v2-other", channel="v2")
+        with self.assertRaisesRegex(updater.UpdateError, "launcher.error.revision"):
+            self.update()
+        # Going back down a revision on the other channel is refused too.
+        self.publish(2, b"MZ old proxmox", out=self.out.parent / "old")
+        with self.assertRaisesRegex(updater.UpdateError, "launcher.error.revision"):
+            self.update()
+
+    def test_manifest_carries_a_verified_launcher_package(self) -> None:
+        package = self.out.parent / "launcher.zip"
+        with ZipFile(package, "w") as archive:
+            archive.writestr("IV-COOP/IV-COOP.exe", b"MZ new launcher")
+        self.publish(4, b"MZ plugin", channel="v2", launcher_zip=package, launcher_revision=3, launcher_version="2.1")
+        release = updater.decode_manifest(self.files["latest.json"], updater.load_public_key(self.public_key))
+        self.assertEqual(release["launcher"]["revision"], 3)
+        self.assertEqual(selfupdate.wanted(release, 2), release["launcher"])
+        self.assertIsNone(selfupdate.wanted(release, 3))
+        self.assertTrue((self.out / release["launcher"]["asset"]).is_file())
+
+        launcher_dir = self.out.parent / "IV-COOP"
+        launcher_dir.mkdir()
+        data = package.read_bytes()
+        staged = selfupdate.stage(release["launcher"], self.url, lambda url, limit: data, launcher_dir, Mock())
+        self.assertEqual((staged / "IV-COOP.exe").read_bytes(), b"MZ new launcher")
+        with self.assertRaisesRegex(selfupdate.SelfUpdateError, "launcher.error.launcher_artifact"):
+            selfupdate.stage(release["launcher"], self.url, lambda url, limit: data + b"x", launcher_dir, Mock())
+
+
+class SelfUpdateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    @staticmethod
+    def zip_of(files: dict[str, bytes]) -> bytes:
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+        return buffer.getvalue()
+
+    def test_refuses_paths_outside_the_package(self) -> None:
+        for bad in ("../evil.exe", "IV-COOP/../../evil.exe", "/abs/IV-COOP.exe", "other/IV-COOP.exe"):
+            data = self.zip_of({"IV-COOP/IV-COOP.exe": b"MZ", bad: b"x"})
+            with self.assertRaises(selfupdate.SelfUpdateError, msg=bad):
+                selfupdate.extract_package(data, self.root / "staging")
+        with self.assertRaises(selfupdate.SelfUpdateError):  # no executable
+            selfupdate.extract_package(self.zip_of({"IV-COOP/readme.txt": b"x"}), self.root / "staging")
+
+    def test_copy_keeps_local_config_and_trusted_key(self) -> None:
+        source = selfupdate.extract_package(self.zip_of({
+            "IV-COOP/IV-COOP.exe": b"MZ new", "IV-COOP/_internal/lib.dll": b"new lib",
+            "IV-COOP/update.local.json": b"{public}", "IV-COOP/release-public.pem": b"other key",
+        }), self.root / "staging")
+        target = self.root / "install"
+        (target / "_internal").mkdir(parents=True)
+        (target / "IV-COOP.exe").write_bytes(b"MZ old")
+        (target / "update.local.json").write_bytes(b"{private relay}")
+        (target / "release-public.pem").write_bytes(b"trusted key")
+        selfupdate.copy_package(source, target)
+        self.assertEqual((target / "IV-COOP.exe").read_bytes(), b"MZ new")
+        self.assertEqual((target / "_internal" / "lib.dll").read_bytes(), b"new lib")
+        self.assertEqual((target / "update.local.json").read_bytes(), b"{private relay}")
+        self.assertEqual((target / "release-public.pem").read_bytes(), b"trusted key")
+

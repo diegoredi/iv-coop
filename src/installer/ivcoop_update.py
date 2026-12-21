@@ -8,10 +8,13 @@ import os
 import re
 import ssl
 import tempfile
+import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urljoin, urlsplit
 
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
@@ -29,8 +32,12 @@ from ivcoop_installer import (
 )
 
 PLUGIN = "plugins/ivcoop.asi"
+# Written for the .asi on every start by launcher 2.0+: its revision and the relay from its local config.
+LAUNCHER_SETTINGS = "plugins/ivcoop-launcher.txt"
 MAX_MANIFEST_BYTES = 32 * 1024
 MAX_PLUGIN_BYTES = 32 * 1024 * 1024
+MAX_LAUNCHER_BYTES = 128 * 1024 * 1024
+RELAY_PATTERN = r"(off|[A-Za-z0-9.-]{1,100}(:[0-9]{1,5})?)"
 
 
 class UpdateError(Exception):
@@ -88,6 +95,21 @@ def decode_manifest(envelope: bytes, public_key: Ed25519PublicKey) -> dict:
             or not all(re.fullmatch(r"\d+\.\d+\.\d+\.\d+", version) for version in release["game_versions"])
         ):
             raise ValueError("Invalid release fields")
+        # Optional fields (ignored by launcher 1.x): the release channel and the launcher package.
+        if "channel" in release and not re.fullmatch(r"[a-z0-9]{1,16}", str(release["channel"])):
+            raise ValueError("Invalid channel")
+        if "launcher" in release:
+            package = release["launcher"]
+            if (
+                type(package["revision"]) is not int
+                or package["revision"] < 1
+                or not re.fullmatch(r"[0-9][A-Za-z0-9._-]{0,39}", package["version"])
+                or not re.fullmatch(r"ivcoop-launcher-[0-9]{1,6}-[a-f0-9]{64}\.zip", package["asset"])
+                or not re.fullmatch(r"[a-f0-9]{64}", package["sha256"])
+                or type(package["size"]) is not int
+                or not 0 < package["size"] <= MAX_LAUNCHER_BYTES
+            ):
+                raise ValueError("Invalid launcher fields")
         return release
     except InvalidSignature as exc:
         raise UpdateError("launcher.error.signature") from exc
@@ -129,18 +151,31 @@ def validate_game(game_dir: Path, supported_versions: list[str]) -> str:
     return game_version
 
 
-def update_before_launch(
-    game_dir: Path, feed: str, key_path: Path, supported_versions: list[str], progress, *, ca_cert: Path | None = None,
-) -> str:
-    game_version = validate_game(game_dir, supported_versions)
+@dataclass
+class FetchedRelease:
+    release: dict
+    envelope: bytes
+    feed: str
+    download: Callable[[str, int], bytes]
+    public_key: Ed25519PublicKey
 
+
+# Failures worth trying the next feed for (network, TLS, a broken or tampered copy on one mirror).
+FEED_FALLBACK_ERRORS = ("launcher.error.signature", "launcher.error.manifest", "launcher.error.size",
+                        "launcher.error.https", "launcher.error.ca")
+
+
+def load_public_key(key_path: Path) -> Ed25519PublicKey:
     try:
         public_key = serialization.load_pem_public_key(key_path.read_bytes())
         if not isinstance(public_key, Ed25519PublicKey):
             raise ValueError("Invalid key type")
     except (OSError, ValueError, TypeError, UnsupportedAlgorithm) as exc:
         raise UpdateError("launcher.error.key") from exc
+    return public_key
 
+
+def fetch_release(feed: str, public_key: Ed25519PublicKey, *, ca_cert: Path | None = None) -> FetchedRelease:
     download = fetch
     if ca_cert is not None:
         try:
@@ -148,11 +183,62 @@ def update_before_launch(
         except (OSError, ValueError) as exc:
             raise UpdateError("launcher.error.ca") from exc
         download = partial(fetch, tls=tls)
-
-    progress("launcher.status.checking")
     envelope = download(feed, MAX_MANIFEST_BYTES)
-    release = decode_manifest(envelope, public_key)
-    signed_record = json.loads(envelope)
+    return FetchedRelease(decode_manifest(envelope, public_key), envelope, feed, download, public_key)
+
+
+def fetch_from_feeds(feeds: list[tuple[str, Path | None]], key_path: Path, progress) -> FetchedRelease:
+    """The first feed that answers with a valid signed manifest (GitHub first, a mirror as fallback)."""
+    public_key = load_public_key(key_path)
+    progress("launcher.status.checking")
+    last: BaseException | None = None
+    for feed, ca_cert in feeds:
+        try:
+            return fetch_release(feed, public_key, ca_cert=ca_cert)
+        except UpdateError as exc:
+            if exc.key not in FEED_FALLBACK_ERRORS:
+                raise
+            last = exc
+        except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError) as exc:
+            last = exc
+    if last is None:
+        raise UpdateError("launcher.error.config", path="update.local.json")
+    raise last
+
+
+def write_launcher_settings(game_dir: Path, state: dict, launcher_revision: int, relay: str | None) -> bool:
+    """Tell the .asi which launcher started it and the relay from the local config. Writes only on change."""
+    path = game_dir / LAUNCHER_SETTINGS
+    if path.resolve() != path:
+        raise UpdateError("launcher.error.path")
+    text = f"launcher={launcher_revision}\n" + (f"relay={relay}\n" if relay else "")
+    if path.is_file() and path.read_text(encoding="utf-8", errors="replace") == text:
+        return False
+    if LAUNCHER_SETTINGS not in state["created_files"] and LAUNCHER_SETTINGS not in state["overwritten_files"]:
+        backup_file_if_needed(game_dir, LAUNCHER_SETTINGS, state)
+    atomic_write(path, text.encode("utf-8"))
+    return True
+
+
+def update_before_launch(
+    game_dir: Path, feed: str, key_path: Path, supported_versions: list[str], progress, *, ca_cert: Path | None = None,
+    relay: str | None = None, launcher_revision: int | None = None,
+) -> str:
+    validate_game(game_dir, supported_versions)
+    fetched = fetch_from_feeds([(feed, ca_cert)], key_path, progress)
+    return apply_release(game_dir, fetched, supported_versions, progress, relay=relay,
+                         launcher_revision=launcher_revision)
+
+
+def apply_release(
+    game_dir: Path, fetched: FetchedRelease, supported_versions: list[str], progress, *,
+    relay: str | None = None, launcher_revision: int | None = None,
+) -> str:
+    game_version = validate_game(game_dir, supported_versions)
+    if relay is not None and not re.fullmatch(RELAY_PATTERN, relay):
+        raise UpdateError("launcher.error.config", path=LAUNCHER_SETTINGS)
+    public_key, release, feed, download = fetched.public_key, fetched.release, fetched.feed, fetched.download
+    signed_record = json.loads(fetched.envelope)
     if game_version not in release["game_versions"]:
         raise UpdateError("launcher.error.incompatible", version=game_version)
 
@@ -174,8 +260,11 @@ def update_before_launch(
         installed = state.get("signed_update")
         if installed is not None:
             current = decode_manifest(json.dumps(installed).encode("utf-8"), public_key)
+            # Moving between channels (old Proxmox feed -> GitHub) may meet the same revision number built
+            # differently (with or without a baked relay); a lower revision is still refused.
+            same_channel = current.get("channel") == release.get("channel")
             if current["revision"] > release["revision"] or (
-                current["revision"] == release["revision"] and current != release
+                same_channel and current["revision"] == release["revision"] and current != release
             ):
                 raise UpdateError("launcher.error.revision")
     except (ValueError, AttributeError) as exc:
@@ -183,6 +272,8 @@ def update_before_launch(
 
     file_matches = plugin.is_file() and sha256_file(plugin) == release["sha256"]
     if file_matches and installed == signed_record:
+        if launcher_revision is not None and write_launcher_settings(game_dir, state, launcher_revision, relay):
+            atomic_write(state_path, json.dumps(state, indent=2).encode("utf-8"))
         progress("launcher.status.current", version=release["version"])
         return release["version"]
 
@@ -210,6 +301,8 @@ def update_before_launch(
         atomic_write(previous_plugin, plugin.read_bytes())
     if "ivcoop" not in state["installed_deps"]:
         state["installed_deps"].append("ivcoop")
+    if launcher_revision is not None:
+        write_launcher_settings(game_dir, state, launcher_revision, relay)
     state.update(
         signed_update=signed_record, mod_version=release["version"], game_version=game_version,
         updated_at=datetime.now(timezone.utc).isoformat(),

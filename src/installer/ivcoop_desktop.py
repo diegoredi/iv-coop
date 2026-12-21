@@ -74,6 +74,9 @@ class LauncherWindow(tk.Tk):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args[:1] == ["--finish-update"]:  # second half of a self-update (see ivcoop_selfupdate)
+        from ivcoop_selfupdate import finish
+        raise SystemExit(finish(args[1:]))
     if "--update-only" in args or "--help" in args or "-h" in args:
         raise SystemExit(update_and_play(args))
     LauncherWindow(args).mainloop()

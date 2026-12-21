@@ -11,10 +11,14 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "IV-COOP"
-CLIENT_FILES = ("update.local.json", "release-public.pem", "ivcoop-ca.crt")
+CLIENT_FILES = ("update.local.json", "release-public.pem")
+OPTIONAL_CLIENT_FILES = ("ivcoop-ca.crt",)  # only for a mirror with its own HTTPS authority
 
 
 def build(client_dir: Path, archive: Path) -> None:
+    """client_dir holds the configuration bundled with this package. The public package (GitHub) carries a
+    config without any server address; the private one adds the mirror and the relay. Self-update keeps
+    the player's own config, so both packages share the same program files."""
     for name in CLIENT_FILES:
         if not (client_dir / name).is_file():
             raise FileNotFoundError(client_dir / name)
@@ -36,8 +40,9 @@ def build(client_dir: Path, archive: Path) -> None:
         for file in sorted(bundle.rglob("*")):
             if file.is_file():
                 package.write(file, file.relative_to(staging).as_posix())
-        for name in CLIENT_FILES:
-            package.write(client_dir / name, f"{NAME}/{name}")
+        for name in (*CLIENT_FILES, *OPTIONAL_CLIENT_FILES):
+            if (client_dir / name).is_file():
+                package.write(client_dir / name, f"{NAME}/{name}")
         python_license = Path(sys.base_prefix) / "LICENSE.txt"
         if python_license.is_file():
             package.write(python_license, f"{NAME}/licenses/Python.txt")
