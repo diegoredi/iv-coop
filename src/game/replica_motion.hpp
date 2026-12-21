@@ -9,7 +9,24 @@
 namespace ivcoop::game {
 
 // Vehicle families that need their own replica physics (from the model on the receiving side).
-enum class VehicleClass : uint8_t { Ground, Boat, Heli };
+enum class VehicleClass : uint8_t { Ground, Boat, Heli, Bike };
+
+// A bike's lean is the rider's balance, not suspension: on the ground its replica follows the rider's
+// full orientation (lean and pitch too), or it stays upright in a turn and slides sideways.
+constexpr bool FollowsDriverTilt(VehicleClass kind, bool airborne) {
+    return airborne || kind == VehicleClass::Bike;
+}
+
+// The AI driver given to a replica (so its wheels roll instead of skidding) would steer and lean a bike
+// against the rider's motion; only cars get it.
+constexpr bool DrivesReplicaWithAi(VehicleClass kind) {
+    return kind == VehicleClass::Ground;
+}
+
+// Extra vehicles a mission vehicle gets for the partners: two of a bike, one of anything else.
+constexpr int MissionExtrasFor(VehicleClass kind) {
+    return kind == VehicleClass::Bike ? 2 : 1;
+}
 
 // Whether the replica's height and tilt follow the driver (true) or stay with the local simulation:
 // wheels and suspension on the ground, buoyancy on the water. A flying helicopter follows the pilot in
@@ -21,7 +38,7 @@ constexpr bool FollowsDriverHeight(VehicleClass kind, bool airborne) {
 // Teleport placement: only ground vehicles are dropped onto the ground (a boat would land on the
 // sea floor, a helicopter on whatever is below it).
 constexpr bool PlaceOnGround(VehicleClass kind, bool airborne) {
-    return kind == VehicleClass::Ground && !airborne;
+    return (kind == VehicleClass::Ground || kind == VehicleClass::Bike) && !airborne;
 }
 
 // A driverless replica boat left stopped is anchored, so the current does not carry it away.
@@ -156,13 +173,14 @@ struct VehicleSpin {
     bool snap = false; // too far off: set the orientation directly
 };
 
+// full_orientation: drive pitch and roll too (in the air, or a bike's lean); otherwise yaw only.
 inline VehicleSpin BlendVehicleRotation(const common::Quat& current, const common::Quat& target,
-                                        float target_yaw_rate, bool airborne) {
+                                        float target_yaw_rate, bool full_orientation) {
     constexpr float snap_degrees = 25.0f;
     constexpr float settle_seconds = 0.2f;
     constexpr float max_rate = 4.0f;
     if (QuatAngleDegrees(current, target) > snap_degrees) return {{0.0f, 0.0f, target_yaw_rate}, true};
-    if (!airborne) {
+    if (!full_orientation) {
         const float error = WrapRadians(VehicleYaw(target) - VehicleYaw(current));
         return {{0.0f, 0.0f, std::clamp(target_yaw_rate + error / settle_seconds, -max_rate, max_rate)}, false};
     }

@@ -25,6 +25,8 @@ public:
     std::optional<int8_t> ReadLocalVehicle(common::PlayerId id, common::protocol::VehicleSnapshotMsg& out) override;
     void LeaveLocalVehicleSeat(common::EntityNetId vehicle, int8_t seat) override;
     std::optional<std::pair<common::EntityNetId, std::string>> LocalWorldVehicleEntry() override;
+    void ProvideMissionVehicles(size_t partners) override;
+    void ReleaseMissionVehicles() override;
     bool BindWorldVehicle(common::EntityNetId vehicle, const std::string& model, int8_t seat,
                           const common::Vec3* host_claim_position) override;
 
@@ -234,6 +236,11 @@ private:
     uint16_t next_world_id_ = 0;
     uint32_t world_probe_phase_ = 0;
     uint32_t next_world_discovery_ms_ = 0;
+    std::vector<int32_t> mission_extras_;          // spare vehicles spawned for the partners this mission
+    std::vector<int32_t> mission_extra_sources_;   // mission vehicles already given their spares
+    uint32_t next_mission_vehicle_check_ms_ = 0;
+    bool IsMissionExtra(int32_t car) const;
+    bool SpawnMissionExtra(int32_t source, uint32_t model, int index);
     std::vector<int32_t> pool_scratch_;
     bool IsPlayerOwnedCar(int32_t car) const;
     bool IsPlayerPed(int32_t ped) const;

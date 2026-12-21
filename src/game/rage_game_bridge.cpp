@@ -133,6 +133,8 @@ VehicleClass ClassOfVehicle(int32_t handle) {
     VehicleClass kind = VehicleClass::Ground;
     if (Invoke<bool>(native::IS_THIS_MODEL_A_HELI, model).value_or(false)) {
         kind = VehicleClass::Heli;
+    } else if (Invoke<bool>(native::IS_THIS_MODEL_A_BIKE, model).value_or(false)) {
+        kind = VehicleClass::Bike;
     } else if (Invoke<bool>(native::IS_THIS_MODEL_A_BOAT, model).value_or(false)) {
         kind = VehicleClass::Boat;
     }
@@ -172,7 +174,7 @@ void UpdateReplicaVehicleExtras(int32_t handle, VehicleClass kind, const Vec3& s
 }
 
 bool BlendReplicaCar(int32_t handle, const Vec3& pos, const common::Quat& rot, const Vec3& speed, bool airborne,
-                     bool place_on_ground) {
+                     bool place_on_ground, bool full_orientation) {
     if (!rage::HasEnginePhysics()) return false;
     Vec3 current, actual;
     common::Quat current_rot{};
@@ -204,7 +206,7 @@ bool BlendReplicaCar(int32_t handle, const Vec3& pos, const common::Quat& rot, c
 
     if (!blend.teleport) {
         // Turn through the physics engine (no orientation teleports) when SetTurnSpeed is available.
-        const auto spin = BlendVehicleRotation(current_rot, rot, sample.rate, airborne);
+        const auto spin = BlendVehicleRotation(current_rot, rot, sample.rate, full_orientation);
         if (spin.snap) {
             Invoke<void>(native::SET_VEHICLE_QUATERNION, handle, rot.x, rot.y, rot.z, rot.w);
             last = now;
@@ -238,7 +240,8 @@ void DriveReplicaCar(int32_t handle, const Vec3& pos, const common::Quat& rot, c
     const auto kind = ClassOfVehicle(handle);
     UpdateReplicaVehicleExtras(handle, kind, speed, sender_airborne);
     const bool airborne = FollowsDriverHeight(kind, sender_airborne);
-    if (BlendReplicaCar(handle, pos, rot, speed, airborne, PlaceOnGround(kind, airborne))) return;
+    if (BlendReplicaCar(handle, pos, rot, speed, airborne, PlaceOnGround(kind, airborne),
+                        FollowsDriverTilt(kind, sender_airborne))) return;
     Vec3 current;
     const bool have_pos = Invoke<void>(native::GET_CAR_COORDINATES, handle, &current.x, &current.y, &current.z);
     if (!have_pos) return;
@@ -291,7 +294,7 @@ void UpdateReplicaDriver(int32_t car, const Vec3& pos, const Vec3& speed, bool a
     struct DriverState { int32_t driver = 0; uint32_t task_ms = 0; Vec3 target{}; bool driving = false; };
     static std::unordered_map<int32_t, DriverState> states;
     if (states.size() > 256) states.clear();
-    if (ClassOfVehicle(car) != VehicleClass::Ground) return;
+    if (!DrivesReplicaWithAi(ClassOfVehicle(car))) return;
     int32_t driver = 0;
     if (!Invoke<void>(native::GET_DRIVER_OF_CAR, car, &driver) || !PedExists(driver)) {
         states.erase(car);
@@ -376,6 +379,8 @@ bool RageGameBridge::Refresh() {
         world_cars_.clear();
         world_peds_.clear();
         police_targets_.clear();
+        mission_extras_.clear(); // handles of the old world are gone
+        mission_extra_sources_.clear();
         vehicles_.clear();
         retired_vehicles_.clear();
         local_car_ = 0;
@@ -1116,8 +1121,9 @@ bool RageGameBridge::BindWorldVehicle(common::EntityNetId id, const std::string&
             // A passenger may join an existing shared car, but cannot claim ambient authority.
             if (seat != 0) return refuse("passenger seat");
             if (local_car_ == handle || IsLocalEnteringCar(handle)) return refuse("the host is using it");
-            if (Invoke<bool>(native::IS_CAR_A_MISSION_CAR, handle).value_or(true)) return refuse("mission car");
-            if (!Invoke<void>(native::SET_CAR_AS_MISSION_CAR, handle)) return refuse("could not take ownership");
+            const bool spare = IsMissionExtra(handle); // spawned by IV-COOP for the partners: already ours
+            if (!spare && Invoke<bool>(native::IS_CAR_A_MISSION_CAR, handle).value_or(true)) return refuse("mission car");
+            if (!spare && !Invoke<void>(native::SET_CAR_AS_MISSION_CAR, handle)) return refuse("could not take ownership");
             existing = vehicles_.emplace(id, Vehicle{handle, true}).first;
             existing->second.host_world_vehicle = true;
             existing->second.release_host_vehicle = true;
@@ -1265,7 +1271,9 @@ void RageGameBridge::ReleaseVehicle(common::EntityNetId id, bool return_to_traff
     if (world_id && CarExists(car.handle)) {
         if (car.host_world_vehicle) {
             // Host: the traffic car goes back to the game (and to the world mirror).
-            if (car.release_host_vehicle) Invoke<void>(native::MARK_CAR_AS_NO_LONGER_NEEDED, &car.handle);
+            if (car.release_host_vehicle && !IsMissionExtra(car.handle)) {
+                Invoke<void>(native::MARK_CAR_AS_NO_LONGER_NEEDED, &car.handle);
+            }
         } else if (return_to_traffic && local_ped_) {
             // Guest: hand the car back to the host's mirror; it is deleted once nobody local uses it.
             auto& ambient = mirror_[world_id];
@@ -1727,7 +1735,8 @@ bool RageGameBridge::IsWorldSimulationPaused() const {
 
 bool RageGameBridge::IsLocalVehicleJumpCinematic() const {
     // Jumps only: a helicopter is always "in the air" and must not drag passengers into the jump camera.
-    return local_car_ && cinematic_car_ == 0 && ClassOfVehicle(local_car_) == VehicleClass::Ground &&
+    return local_car_ && cinematic_car_ == 0 &&
+           (ClassOfVehicle(local_car_) == VehicleClass::Ground || ClassOfVehicle(local_car_) == VehicleClass::Bike) &&
            Invoke<bool>(native::IS_CAR_IN_AIR_PROPER, local_car_).value_or(false) &&
            IsCinematicCameraActive();
 }
@@ -2200,12 +2209,130 @@ IGameBridge::MissionStatus RageGameBridge::ReadMissionStatus() {
     status.in_mission = Invoke<bool>(native::GET_MISSION_FLAG).value_or(false);
     const int32_t cutscene_ms = Invoke<int32_t>(native::GET_CUTSCENE_TIME).value_or(0);
     status.cutscene = cutscene_ms > 0 && !Invoke<bool>(native::HAS_CUTSCENE_FINISHED).value_or(true);
+    status.player_control = player_index_ < 0 || Invoke<bool>(native::IS_PLAYER_CONTROL_ON, player_index_).value_or(true);
     // Missions run as their own script thread: the newest one when the mission flag rises.
     if (status.in_mission && !mission_was_active_) mission_script_ = rage::NewestScriptName();
     if (!status.in_mission) mission_script_.clear();
     mission_was_active_ = status.in_mission;
     status.script = mission_script_;
     return status;
+}
+
+// ---- Spare vehicles for missions (host) ------------------------------------------------------
+// Missions hand the player one vehicle (and sometimes fill its seats with mission characters), so the
+// partners would be left on foot. When the host is on a mission vehicle, or one stands empty beside the
+// host, spares of the same model are placed next to it: two of a bike, one of a car. They are normal
+// vehicles for the world mirror and the traffic hand-over (a partner gets in and drives), and are
+// released when the mission ends.
+bool RageGameBridge::IsMissionExtra(int32_t car) const {
+    return car && std::ranges::find(mission_extras_, car) != mission_extras_.end();
+}
+
+bool RageGameBridge::SpawnMissionExtra(int32_t source, uint32_t model, int index) {
+    const bool bike = ClassOfVehicle(source) == VehicleClass::Bike;
+    float heading = 0.0f;
+    Vec3 source_pos;
+    if (!Invoke<void>(native::GET_CAR_HEADING, source, &heading) ||
+        !Invoke<void>(native::GET_CAR_COORDINATES, source, &source_pos.x, &source_pos.y, &source_pos.z)) return false;
+    // Beside the source (right, left), then behind it; bikes park closer together.
+    const float side = bike ? 1.8f : 3.6f;
+    const float back = bike ? -3.0f : -6.5f;
+    const float offsets[][2]{{side * (1 + index), 0.0f}, {-side * (1 + index), 0.0f},
+                             {0.0f, back * (1 + index)}, {side, back}, {-side, back}};
+    const auto free_at = [&](const Vec3& p) {
+        const float r = bike ? 1.0f : 1.6f;
+        float ground = 0.0f;
+        Invoke<uint32_t>(native::GET_GROUND_Z_FOR_3D_COORD, p.x, p.y, p.z + 1.5f, &ground);
+        if (ground == 0.0f || std::fabs(ground - source_pos.z) > 2.5f) return false;
+        return !Invoke<bool>(native::IS_AREA_OCCUPIED, p.x - r, p.y - r, ground + 0.2f, p.x + r, p.y + r, ground + 2.0f,
+                             false, true, false, false, false).value_or(true);
+    };
+    std::optional<Vec3> spot;
+    for (const auto& o : offsets) {
+        Vec3 p;
+        if (Invoke<void>(native::GET_OFFSET_FROM_CAR_IN_WORLD_COORDS, source, o[0], o[1], 0.0f, &p.x, &p.y, &p.z) &&
+            free_at(p)) {
+            spot = p;
+            break;
+        }
+    }
+    for (uint32_t n = 1; !spot && n <= 4; ++n) { // nowhere beside it: the nearest free road nodes
+        Vec3 p;
+        float node_heading = 0.0f;
+        if (Invoke<bool>(native::GET_NTH_CLOSEST_CAR_NODE_WITH_HEADING, source_pos.x, source_pos.y, source_pos.z, n,
+                         &p.x, &p.y, &p.z, &node_heading).value_or(false) &&
+            HorizontalDistance(p, source_pos) < 30.0f && free_at(p)) {
+            spot = p;
+            heading = node_heading;
+        }
+    }
+    if (!spot || !StreamModel(model, native::IS_THIS_MODEL_A_VEHICLE)) return false; // episode check
+    int32_t car = 0;
+    Invoke<void>(native::CREATE_CAR, model, spot->x, spot->y, spot->z, &car, true);
+    Invoke<void>(native::MARK_MODEL_AS_NO_LONGER_NEEDED, model);
+    if (!CarExists(car)) return false;
+    Invoke<void>(native::SET_CAR_HEADING, car, heading);
+    Invoke<void>(native::SET_CAR_ON_GROUND_PROPERLY, car);
+    mission_extras_.push_back(car);
+    return true;
+}
+
+void RageGameBridge::ProvideMissionVehicles(size_t partners) {
+    if (!local_ped_ || partners == 0 || game_time_ms_ < next_mission_vehicle_check_ms_) return;
+    next_mission_vehicle_check_ms_ = game_time_ms_ + 1000;
+    constexpr size_t kMaxSources = 2; // per mission: the vehicle(s) the mission gives the player
+    constexpr size_t kMaxExtras = 4;
+    if (mission_extra_sources_.size() >= kMaxSources || mission_extras_.size() >= kMaxExtras) return;
+    const auto is_candidate = [this](int32_t car) {
+        if (!CarExists(car) || IsMissionExtra(car) || std::ranges::find(mission_extra_sources_, car) != mission_extra_sources_.end() ||
+            std::ranges::any_of(vehicles_, [car](const auto& entry) { return entry.second.handle == car && entry.second.replica; })) {
+            return false;
+        }
+        return Invoke<bool>(native::IS_CAR_A_MISSION_CAR, car).value_or(false);
+    };
+    int32_t source = 0;
+    if (const int32_t own = CurrentCar(local_ped_); own && GetSeat(own, local_ped_) == 0 && is_candidate(own)) {
+        source = own; // the host is riding the mission's vehicle
+    } else {
+        Vec3 host;
+        if (!Invoke<void>(native::GET_CHAR_COORDINATES, local_ped_, &host.x, &host.y, &host.z)) return;
+        float best = 25.0f;
+        for (const auto& [car, id] : world_cars_) {
+            int32_t driver = 0;
+            Vec3 p;
+            if (!is_candidate(car) || (Invoke<void>(native::GET_DRIVER_OF_CAR, car, &driver) && driver) ||
+                !Invoke<void>(native::GET_CAR_COORDINATES, car, &p.x, &p.y, &p.z) || std::fabs(p.z - host.z) > 4.0f) continue;
+            if (const float d = HorizontalDistance(p, host); d < best) {
+                best = d;
+                source = car;
+            }
+        }
+    }
+    if (!source) return;
+    const auto kind = ClassOfVehicle(source);
+    if (kind == VehicleClass::Heli || kind == VehicleClass::Boat) return; // no safe spot logic for those
+    uint32_t model = 0;
+    if (!Invoke<void>(native::GET_CAR_MODEL, source, &model) || !model) return;
+    mission_extra_sources_.push_back(source);
+    int spawned = 0;
+    for (int i = 0; i < MissionExtrasFor(kind) && mission_extras_.size() < kMaxExtras; ++i) {
+        if (SpawnMissionExtra(source, model, i)) ++spawned;
+    }
+    common::logging::LogInfo("Mission vehicle found: " + std::to_string(spawned) + " spare " +
+                             (kind == VehicleClass::Bike ? "bike(s)" : "vehicle(s)") + " placed beside it for the partners.");
+}
+
+void RageGameBridge::ReleaseMissionVehicles() {
+    for (int32_t car : mission_extras_) {
+        // One a partner is still driving is released when they leave it (ReleaseVehicle).
+        const bool shared = std::ranges::any_of(vehicles_, [car](const auto& entry) { return entry.second.handle == car; });
+        if (!shared && CarExists(car)) Invoke<void>(native::MARK_CAR_AS_NO_LONGER_NEEDED, &car);
+    }
+    if (!mission_extras_.empty()) {
+        common::logging::LogInfo("Mission over: " + std::to_string(mission_extras_.size()) + " spare vehicle(s) released.");
+    }
+    mission_extras_.clear();
+    mission_extra_sources_.clear();
 }
 
 bool RageGameBridge::SkipCutscene() {
@@ -2627,6 +2754,7 @@ void RageGameBridge::ResetSession() {
     if (teleport_stage_ != 0) Invoke<void>(native::DO_SCREEN_FADE_IN, uint32_t{0}); // never leave the screen black
     teleport_stage_ = 0;
     for (common::PlayerId id = 0; id < common::kMaxPlayers; ++id) DespawnRemotePed(id);
+    ReleaseMissionVehicles();
     while (!vehicles_.empty()) ReleaseVehicle(vehicles_.begin()->first, false);
     next_vehicle_id_ = 0;
 }

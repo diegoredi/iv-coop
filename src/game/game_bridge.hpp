@@ -131,8 +131,13 @@ public:
         bool in_mission = false;
         bool cutscene = false;
         std::string script; // newest live script thread when the mission started
+        bool player_control = true; // false during scripted scenes and cutscene loading
     };
     virtual MissionStatus ReadMissionStatus() { return {}; }
+    // Host: spare vehicles beside the mission's own vehicle for the partners (2 of a bike, 1 of a car), and
+    // their release when the mission ends.
+    virtual void ProvideMissionVehicles(size_t /*partners*/) {}
+    virtual void ReleaseMissionVehicles() {}
     virtual bool SkipCutscene() { return false; }
     // The local player's cash (STORE_SCORE) and adding to it (ADD_SCORE): mission rewards.
     virtual std::optional<int32_t> ReadLocalMoney() const { return std::nullopt; }

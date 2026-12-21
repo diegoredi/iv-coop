@@ -303,7 +303,23 @@ void CoopRuntime::TickMission(uint64_t now_ms) {
     next_mission_check_ms_ = now_ms + 250;
     const auto status = bridge_->ReadMissionStatus();
     using common::MissionFlowState;
-    const auto state = status.cutscene ? MissionFlowState::InCutscene
+    // Many cutscenes are in-engine scenes with a script camera (GET_CUTSCENE_TIME stays 0), and a real
+    // cutscene is preceded by a fade and loading: in both the mission takes the player's controls away.
+    // Treat that as a cutscene too (partners hidden, guests protected, Y votes), with a little hysteresis.
+    const bool scripted = status.in_mission && !status.player_control;
+    if (scripted) {
+        control_on_since_ms_ = 0;
+        if (!control_off_since_ms_) control_off_since_ms_ = now_ms;
+    } else {
+        control_off_since_ms_ = 0;
+        if (!control_on_since_ms_) control_on_since_ms_ = now_ms;
+    }
+    if (!host_scene_ && control_off_since_ms_ && now_ms - control_off_since_ms_ >= 500) host_scene_ = true;
+    if (host_scene_ && (!status.in_mission || (control_on_since_ms_ && now_ms - control_on_since_ms_ >= 1000))) {
+        host_scene_ = false;
+    }
+    const bool playable = status.player_control && control_on_since_ms_ && now_ms - control_on_since_ms_ >= 2000;
+    const auto state = status.cutscene || host_scene_ ? MissionFlowState::InCutscene
                      : status.in_mission ? MissionFlowState::InMission : MissionFlowState::FreeRoam;
     const auto previous = mission_.State();
     if (state != previous) {
@@ -311,14 +327,22 @@ void CoopRuntime::TickMission(uint64_t now_ms) {
         if (previous == MissionFlowState::InCutscene) cutscene_.EndCutscene();
         mission_.SetState(state);
         voted_this_cutscene_ = false;
-        LogInfo(state == MissionFlowState::InCutscene ? "Host cutscene started."
+        LogInfo(state == MissionFlowState::InCutscene
+                    ? (status.cutscene ? "Host cutscene started." : "Host cutscene started (scripted scene: player controls off).")
                 : state == MissionFlowState::InMission ? "Host mission running: '" + status.script + "'."
                 : "Host back to free roam.");
         host_mission_.mission = status.script.empty() ? host_mission_.mission : status.script;
         OnHostMissionTransition(previous, state, now_ms);
+        if (state == MissionFlowState::FreeRoam) bridge_->ReleaseMissionVehicles();
     }
     SetCutsceneMode(state == MissionFlowState::InCutscene && session_.ConnectedPlayerCount() > 1);
-    if (auto_pull_due_ms_ && now_ms >= auto_pull_due_ms_ && state == MissionFlowState::InMission &&
+    // Partners get spare vehicles beside the mission's own (bike: 2, car: 1).
+    if (state == MissionFlowState::InMission && playable && session_.ConnectedPlayerCount() > 1) {
+        bridge_->ProvideMissionVehicles(session_.ConnectedPlayerCount() - 1u);
+    }
+    // Bring far partners only once the mission is playable: a teleport while the opening cutscene loads
+    // (the mission flag rises seconds before it starts) put the partner inside the cutscene.
+    if (auto_pull_due_ms_ && now_ms >= auto_pull_due_ms_ && state == MissionFlowState::InMission && playable &&
         session_.ConnectedPlayerCount() > 1) {
         if (PullPartnersToHost(now_ms)) {
             auto_pull_done_ = true;
@@ -743,6 +767,9 @@ void CoopRuntime::Disconnect() {
     mission_start_money_.reset();
     auto_pull_done_ = false;
     auto_pull_due_ms_ = 0;
+    control_off_since_ms_ = 0;
+    control_on_since_ms_ = 0;
+    host_scene_ = false;
     last_reward_ = {};
     reward_hud_until_ms_ = 0;
     cutscene_mode_ = false; // the bridge's session reset shows partners and drops the protection

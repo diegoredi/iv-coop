@@ -216,6 +216,11 @@ public:
     }
     MissionStatus mission_status;
     int cutscene_skips = 0;
+    void ProvideMissionVehicles(size_t partners) override { ++spare_requests; spare_partners = partners; }
+    void ReleaseMissionVehicles() override { ++spare_releases; }
+    int spare_requests = 0;
+    size_t spare_partners = 0;
+    int spare_releases = 0;
     std::optional<int32_t> ReadLocalMoney() const override { return money; }
     void AddLocalMoney(int32_t amount) override { money += amount; ++money_adds; }
     void SetPartnerHidden(ivcoop::common::PlayerId id, bool hidden) override { hidden_partners[id] = hidden; }
@@ -2014,6 +2019,25 @@ void TestVehicleBlend() {
     CHECK(FollowsDriverHeight(VehicleClass::Ground, true) && !FollowsDriverHeight(VehicleClass::Ground, false));
     CHECK(PlaceOnGround(VehicleClass::Ground, false) && !PlaceOnGround(VehicleClass::Ground, true));
     CHECK(!PlaceOnGround(VehicleClass::Boat, false) && !PlaceOnGround(VehicleClass::Heli, false));
+    // Bikes: lean and pitch follow the rider on the ground too (or they slide upright through a turn),
+    // they get no AI driver, and a mission bike gets two spares (a car one).
+    using ivcoop::game::FollowsDriverTilt;
+    using ivcoop::game::DrivesReplicaWithAi;
+    using ivcoop::game::MissionExtrasFor;
+    CHECK(FollowsDriverTilt(VehicleClass::Bike, false) && !FollowsDriverTilt(VehicleClass::Ground, false));
+    CHECK(FollowsDriverTilt(VehicleClass::Ground, true));
+    CHECK(PlaceOnGround(VehicleClass::Bike, false) && !FollowsDriverHeight(VehicleClass::Bike, false));
+    CHECK(DrivesReplicaWithAi(VehicleClass::Ground) && !DrivesReplicaWithAi(VehicleClass::Bike));
+    CHECK(MissionExtrasFor(VehicleClass::Bike) == 2 && MissionExtrasFor(VehicleClass::Ground) == 1);
+    const auto lean = [](float deg) { // roll about the forward (+Y) axis
+        const float h = deg * 3.14159265f / 360.0f;
+        return ivcoop::common::Quat{0.0f, std::sin(h), 0.0f, std::cos(h)};
+    };
+    const auto upright = lean(0.0f);
+    spin = BlendVehicleRotation(upright, lean(15.0f), 0.0f, FollowsDriverTilt(VehicleClass::Bike, false));
+    CHECK(!spin.snap && std::fabs(spin.angular.y) > 0.5f); // the replica leans into the turn
+    spin = BlendVehicleRotation(upright, lean(15.0f), 0.0f, FollowsDriverTilt(VehicleClass::Ground, false));
+    CHECK(Near(spin.angular.y, 0.0f)); // a car leaves its roll to the suspension
     CHECK(AnchorReplicaBoat(0.2f, false) && !AnchorReplicaBoat(0.7f, false)); // anchors once stopped
     CHECK(AnchorReplicaBoat(0.7f, true) && !AnchorReplicaBoat(1.5f, true));   // releases only when it moves
     // A landed boat-style blend: height error is ignored, so buoyancy keeps it on the water.
@@ -2232,12 +2256,32 @@ void TestMissionSync() {
     pump(10, [] { return false; });
     CHECK(!host_bridge->hidden_partners[client.Session().LocalPlayerId()]);
     CHECK(!client_bridge->hidden_partners[host.Session().LocalPlayerId()] && !client_bridge->cutscene_protected);
+    // While the mission is playable the host asks for spare vehicles for its one partner.
+    CHECK(host_bridge->spare_requests > 0 && host_bridge->spare_partners == 1);
+
+    // A scripted scene (in-engine cutscene, or a cutscene loading): the mission takes the controls away.
+    // It counts as a cutscene for everyone, and no spare vehicles are placed meanwhile.
+    host_bridge->mission_status.player_control = false;
+    pump(300, [&] { return client.HostMission().state == MissionFlowState::InCutscene; });
+    CHECK(client.HostMission().state == MissionFlowState::InCutscene);
+    pump(10, [] { return false; });
+    CHECK(host_bridge->hidden_partners[client.Session().LocalPlayerId()]);
+    CHECK(client_bridge->hidden_partners[host.Session().LocalPlayerId()] && client_bridge->cutscene_protected);
+    const int spare_requests_in_scene = host_bridge->spare_requests;
+    pump(30, [] { return false; });
+    CHECK(host_bridge->spare_requests == spare_requests_in_scene);
+    host_bridge->mission_status.player_control = true;
+    pump(400, [&] { return client.HostMission().state == MissionFlowState::InMission; });
+    CHECK(client.HostMission().state == MissionFlowState::InMission);
+    pump(10, [] { return false; });
+    CHECK(!client_bridge->cutscene_protected);
 
     // Mission passed: the host earned $2500 during it; the guest gets the same, once.
     host_bridge->money = 3500;
     host_bridge->mission_status = {};
     pump(200, [&] { return client.HostMission().state == MissionFlowState::FreeRoam && client_bridge->money_adds > 0; });
     CHECK(client_bridge->money == 2800 && client_bridge->money_adds == 1);
+    CHECK(host_bridge->spare_releases >= 1); // spares released with the mission
     CHECK(host_bridge->money_adds == 0);
     CHECK(client.ActiveMissionHud() && client.ActiveMissionHud()->message_key == "status.mission_reward" &&
           client.ActiveMissionHud()->amount == 2500);

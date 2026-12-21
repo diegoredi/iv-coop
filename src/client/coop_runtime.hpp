@@ -176,6 +176,10 @@ private:
     std::optional<int32_t> mission_start_money_;
     bool auto_pull_done_ = false;
     uint64_t auto_pull_due_ms_ = 0;
+    // Host scripted scenes (player controls off during a mission): treated like a cutscene.
+    uint64_t control_off_since_ms_ = 0;
+    uint64_t control_on_since_ms_ = 0;
+    bool host_scene_ = false;
     common::protocol::MissionRewardMsg last_reward_;
     uint64_t reward_hud_until_ms_ = 0;
     bool cutscene_mode_ = false; // partners hidden / client protected for the host's cutscene
