@@ -74,6 +74,22 @@ O launcher 2.0 lê `update.local.json`:
 
 Pacotes do launcher: o **público** (GitHub) leva um `update.local.json` só com o feed do GitHub e sem relay; o **privado** (distribuído pelo dono do servidor) leva os dois feeds, o certificado da CA e o relay. Os programas são os mesmos.
 
+### Gerar o pacote do launcher (antivírus)
+
+O launcher 2.0 publicado na rev. 42 é acusado pelo Windows Defender como `Trojan:Win32/Wacatac.B!ml` (falso positivo de heurística de aprendizado de máquina; conferido em 2026-12-21: código de máquina idêntico ao bootloader oficial do PyInstaller 6.22.3 e todo o Python igual ao código-fonte). Para reduzir isso:
+
+- Gere o pacote com um PyInstaller cujo **bootloader foi compilado localmente** (MSVC x64), num venv separado:
+  ```
+  python -m venv .cache/pyi-venv
+  .cache/pyi-venv/Scripts/python -m pip download pyinstaller==6.22.3 --no-binary :all: --no-deps -d .cache/pyi-src
+  (extraia o .tar.gz; em pyinstaller-6.22.3/bootloader) ../../../pyi-venv/Scripts/python ./waf distclean all --target-arch=64bit --msvc_targets=x64
+  .cache/pyi-venv/Scripts/python -m pip install ./.cache/pyi-src/pyinstaller-6.22.3 cryptography==50.0.2 pefile==2024.8.26
+  .cache/pyi-venv/Scripts/python tools/build_launcher.py --client-dir <config> --output <zip>
+  ```
+- `build_launcher.py` grava o recurso de versão do Windows (produto, descrição, versão) e desliga o UPX.
+- Antes de publicar, escaneie o executável extraído: `MpCmdRun.exe -Scan -ScanType 3 -File <pasta> -DisableRemediation`.
+- A solução definitiva é assinar o executável (Authenticode); sem assinatura, outro antivírus ainda pode acusar.
+
 ### Publicar uma revisão nos dois canais
 
 1. Compile duas vezes com a mesma versão/revisão: com `"-DIVCOOP_DEFAULT_RELAY=<servidor>:7788"` (canal antigo) e com `"-DIVCOOP_DEFAULT_RELAY="` (v2). Guarde cada `ivcoop.asi`.

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,43 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = "IV-COOP"
 CLIENT_FILES = ("update.local.json", "release-public.pem")
 OPTIONAL_CLIENT_FILES = ("ivcoop-ca.crt",)  # only for a mirror with its own HTTPS authority
+
+
+def launcher_version() -> tuple[int, str]:
+    """LAUNCHER_REVISION / LAUNCHER_VERSION from the launcher source (without importing it)."""
+    text = (ROOT / "src/installer/ivcoop_launcher.py").read_text(encoding="utf-8")
+    revision = int(re.search(r"^LAUNCHER_REVISION = (\d+)$", text, re.M).group(1))
+    version = re.search(r'^LAUNCHER_VERSION = "([0-9.]+)"$', text, re.M).group(1)
+    return revision, version
+
+
+def write_version_file(path: Path) -> None:
+    """Windows version resource: an executable without one is a common antivirus heuristic signal."""
+    revision, version = launcher_version()
+    parts = [int(p) for p in version.split(".")][:3]
+    numbers = tuple(parts + [0] * (3 - len(parts)) + [revision])
+    strings = {
+        "CompanyName": "IV-COOP project",
+        "FileDescription": "IV-COOP launcher (updates the GTA IV co-op mod and starts the game)",
+        "FileVersion": f"{version}.{revision}",
+        "InternalName": NAME,
+        "LegalCopyright": "MIT License, IV-COOP contributors",
+        "OriginalFilename": f"{NAME}.exe",
+        "ProductName": "IV-COOP",
+        "ProductVersion": version,
+    }
+    entries = ",\n".join(f"        StringStruct({k!r}, {v!r})" for k, v in strings.items())
+    path.write_text(f"""VSVersionInfo(
+  ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}, mask=0x3f, flags=0x0, OS=0x40004,
+                    fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[
+    StringFileInfo([StringTable('040904B0', [
+{entries}
+    ])]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
+""", encoding="utf-8")
 
 
 def build(client_dir: Path, archive: Path) -> None:
@@ -25,8 +63,14 @@ def build(client_dir: Path, archive: Path) -> None:
 
     work = ROOT / ".cache" / "launcher-build"
     staging = work / "bundle"
+    work.mkdir(parents=True, exist_ok=True)
+    version_file = work / "version_info.txt"
+    write_version_file(version_file)
+    # Build with a PyInstaller whose bootloader was compiled locally (see docs/AUTOUPDATE.md): the stock
+    # prebuilt bootloader is shared by countless unrelated programs and trips antivirus ML heuristics.
     subprocess.run([
-        sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noconfirm", "--name", NAME,
+        sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noconfirm", "--noupx", "--name", NAME,
+        "--version-file", str(version_file),
         "--distpath", str(staging), "--workpath", str(work / "work"), "--specpath", str(work),
         "--add-data", f"{ROOT / 'data/locales'}:data/locales",
         "--add-data", f"{ROOT / 'data/installer/dependencies.json'}:data/installer",

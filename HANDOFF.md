@@ -16,6 +16,13 @@
 ---
 
 ## Último passo
+**2026-12-21 — Claude (Claude Code) — antivírus acusa o launcher 2.0 do GitHub: falso positivo confirmado, pacote corrigido gerado localmente (NÃO publicado)**
+- **Relato do usuário:** o antivírus acusa trojan no launcher baixado do GitHub.
+- **Verificado:** o zip da release é idêntico ao gerado aqui (SHA `8c320603…`). O Windows Defender deste PC acusa `IV-COOP.exe` como `Trojan:Win32/Wacatac.B!ml` (`!ml` = heurística de aprendizado de máquina) e o apaga ao extrair. Conferência do conteúdo: seção `.text` idêntica ao bootloader oficial `runw.exe` do PyInstaller 6.22.3; os 5 módulos `ivcoop_*` iguais ao código-fonte (só a ordem de um `frozenset`, que é aleatória, difere); nenhum módulo fora da biblioteca padrão e das dependências declaradas. **Conclusão: falso positivo** (executável PyInstaller sem assinatura, sem recurso de versão, que baixa e troca arquivos).
+- **Correção:** `tools/build_launcher.py` agora grava o recurso de versão do Windows e usa `--noupx`; o pacote deve ser gerado com o PyInstaller 6.22.3 com bootloader compilado localmente (venv `.cache/pyi-venv`, passo a passo em `docs/AUTOUPDATE.md`). Pacote de teste `.cache/av-test/ivcoop-launcher-test.zip` (config pública): **o Defender não acusa nada**. 42 pytest, FSD ok.
+- **Não feito:** publicar o launcher novo (exige subir `LAUNCHER_REVISION` para 3, gerar os pacotes público e privado e publicar uma revisão; aguardando o usuário); assinatura Authenticode (custo, decisão do usuário); envio do falso positivo à Microsoft (o usuário pode fazer em https://www.microsoft.com/wdsi/filesubmission). Não testado em outros antivírus nem o launcher novo aberto de verdade.
+
+### Passo anterior — rev. 43 (Claude, 2026-12-21)
 **2026-12-21 — Claude (Claude Code) — rev. 43 publicada: correções do teste no jogo da rev. 42 (convidado dirigindo, roda travada, mira no carro, NPCs/polícia)**
 - **Publicada rev. 43** (`0.1.42-phase3-beta`, protocolo 5, compatível com 38–42) a pedido do usuário ("Publicar rev. 43"):
   - **GitHub:** release `v0.1.42-rev43` (`--latest`), `.asi` sem relay (SHA `ab012a7e…`, sem IP, conferido), launcher 2.0 público reaproveitado da rev. 42 (revisão 2), `latest.json` canal v2. Commits enviados ao `main`.
@@ -446,6 +453,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-21 — Claude — Launcher 2.0 acusado como `Wacatac.B!ml` pelo Defender: falso positivo confirmado (bootloader oficial do PyInstaller + código igual ao fonte); build do launcher com recurso de versão, sem UPX e bootloader compilado localmente passa no Defender — pytest/FSD; **não publicado** — `tools/build_launcher.py`, `docs/AUTOUPDATE.md`.
 - 2026-12-21 — Claude — Publicada **rev. 43** (`0.1.42-phase3-beta`): GitHub `v0.1.42-rev43` + Proxmox `beta/` e `beta/v2/`, os três verificados pela URL pública; Caddy do CT103 passou a servir o espelho `v2/` (antes 404) — `dist/github/release-43/`, `dist/proxmox/beta-revision-43/`, `dist/proxmox/feed/`, `/etc/ivcoop-updates/ivcoop-feed.caddy` (CT103).
 - 2026-12-21 — Claude — Correções do teste da rev. 42: convidado reivindica o carro do tráfego ao começar a entrar (não depois de sentado); motorista das réplicas com tarefa de dirigir (fim da roda travada); drive-by visível (arma com munição, taxa de tiro 0; mira no carro conta como drive-by); espelho do mundo pelos pools do motor, mais próximos primeiro e polícia com prioridade; `IS_VEH_WINDOW_INTACT` fora de motos — build sem avisos/CTest/42 pytest/FSD; **não publicado, não testado no jogo** — `src/game/rage_game_bridge.*`, `src/game/rage_runtime.*`, `src/game/game_bridge.hpp`, `src/game/signatures/*`, `src/client/coop_runtime.cpp`, `tests/cpp/main_tests.cpp`.
 - 2026-12-21 — Claude — Diagnóstico do erro de atualização no launcher: feed e relay ok dentro da LAN (200), mas o roteador encaminha para o endereço antigo do CT103, que agora pertence a outro aparelho; correção depende de mudar os encaminhamentos/reserva DHCP no roteador — nada alterado — `HANDOFF.md`.
