@@ -16,7 +16,8 @@
 ---
 
 ## Último passo
-**2026-12-21 — Claude (Claude Code) — moto deslizando, cutscenes e veículos extras nas missões — NÃO PUBLICADO**
+**2026-12-21 — Claude (Claude Code) — rev. 45 publicada (`0.1.44-phase3-beta`): moto, cutscenes e veículos extras nas missões**
+- **Publicado e verificado (assinatura + SHA pelas URLs públicas):** GitHub `v0.1.44-rev45` (latest; asi `34519a99…`, launcher-3 zip `ec53489c…` sem mudança), Proxmox `beta/v2/` (mesmos arquivos) e `beta/` legado (asi com relay, `a4053e2b…`). Marcadores `IVCOOP_BUILD:0.1.44-phase3-beta:rev45` conferidos; a asi v2 não contém IP. Arquivos em `dist/github/release-45/` e `dist/proxmox/beta-revision-45/`; notas em `.cache/rev45/notes.md`.
 - **Relato do usuário (teste TLAD, rev. 44, host neste PC):** launcher 2.1 abriu e se atualizou certo; a moto fica deslizando de lado; as cutscenes não começam direito (em IV, TLAD e TBoGT); pedido: missões devem gerar veículos extras (moto: 2, carro: 1), para quando a missão ocupa os assentos com um NPC.
 - **Log do host:** `Engine pool listing ready` (pools funcionam), três `Traffic vehicle handed to player 2` (entrega de carro do tráfego funciona); o host foi **passageiro na moto do convidado** (a moto que deslizava era a réplica); em `billy1` nenhuma cutscene detectada, `Mission started: bringing far partners` 1,5 s após a flag e três `Pulling partners` (o Y do host puxando o convidado em vez de votar); `Hand-over of traffic car 3138 refused: mission car` (a moto da missão).
 - **Causas e correções:**
@@ -24,7 +25,7 @@
   2. **Cutscenes:** cutscenes in-engine (câmera de script) não aparecem em `GET_CUTSCENE_TIME`, e a cutscene real só começa segundos depois da flag da missão (fade + carregamento): o puxão automático colocava o convidado dentro da cutscene. Agora, em missão, **controle do jogador desligado** (`IS_PLAYER_CONTROL_ON`, histerese 0,5 s / 1 s) também conta como cutscene (parceiros escondidos, convidado protegido, Y vota). O puxão automático e os veículos extras só depois de 2 s com controle ligado.
   3. **Veículos extras** (`ProvideMissionVehicles`, host, 1×/s em missão jogável com parceiros): fonte = veículo de missão em que o host está (motorista) ou vazio a ≤ 25 m; copia o modelo ao lado (direita, esquerda, atrás; senão nós de rua a ≤ 30 m; `IS_AREA_OCCUPIED` + chão): **moto 2, carro 1** (`MissionExtrasFor`); até 2 fontes e 4 extras por missão; helicóptero/barco não. Os extras são liberados para a entrega ao convidado (exceção ao "mission car") e só são soltos (`MARK_CAR_AS_NO_LONGER_NEEDED`) no fim da missão (`ReleaseMissionVehicles`) ou quando o convidado sai depois disso. Log: `Mission vehicle found: N spare …`.
 - **216 nativas** (+ `GET_CAR_HEADING`, `GET_NTH_CLOSEST_CAR_NODE_WITH_HEADING`, `GET_OFFSET_FROM_CAR_IN_WORLD_COORDS`, `IS_AREA_OCCUPIED`, `SET_CAR_HEADING`, `SET_CAR_ON_GROUND_PROPERLY`, do catálogo SC-CL).
-- **Verificado:** build sem avisos, CTest 100% (testes novos: inclinação da moto, cena com controle desligado = cutscene para os dois, extras pedidos/liberados), 42 pytest, FSD 0. **Não publicado, não testado no jogo.**
+- **Verificado:** build sem avisos, CTest 100% (testes novos: inclinação da moto, cena com controle desligado = cutscene para os dois, extras pedidos/liberados), 42 pytest, FSD 0. **Não testado no jogo.**
 - **Não confirmado:** parâmetros booleanos de `IS_AREA_OCCUPIED` (padrões do catálogo); se algum trecho jogável de missão desliga o controle (seria tratado como cutscene); a cutscene **não** aparece na tela do convidado (só o host roda a missão; exigiria interceptar o nome da cutscene).
 - **Visto no log, não mexido:** a tecla `=` (experimento `CREATE_PLAYER`) disparou ~14 vezes em 3 s e a nativa `0x335E3951` falhou; o experimento continua desligado por padrão.
 
@@ -477,6 +478,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-21 — Claude — Rev. 45 (`0.1.44-phase3-beta`) publicada no GitHub (`v0.1.44-rev45`) e no Proxmox (`beta/`, `beta/v2/`), verificada pelas URLs públicas; launcher 2.1 sem mudança.
 - 2026-12-21 — Claude — Moto réplica segue a inclinação do piloto (sem IA); missão com controle desligado conta como cutscene e o puxão espera o controle voltar; veículos extras ao lado do veículo da missão (moto 2, carro 1) para os parceiros — build/CTest/42 pytest/FSD; **não publicado, não testado no jogo** — `src/game/replica_motion.hpp`, `src/game/rage_game_bridge.*`, `src/game/game_bridge.hpp`, `src/game/signatures/native_ids.hpp`, `src/client/coop_runtime.*`, `tests/cpp/main_tests.cpp`.
 - 2026-12-21 — Claude — Publicada **rev. 44** (`0.1.43-phase3-beta`, mod igual à rev. 43) com o **launcher 2.1 (revisão 3)** sem o falso positivo do Defender: GitHub `v0.1.43-rev44`, Proxmox `beta/`, `beta/v2/` e zip privado 2.1; feeds e auto-atualização 2 → 3 verificados pela URL pública; pacotes escaneados pelo Defender sem ameaças — `src/installer/ivcoop_launcher.py`, `dist/github/release-44/`, `dist/proxmox/beta-revision-44/`, `dist/proxmox/ivcoop-launcher-2.1.zip`.
 - 2026-12-21 — Claude — Launcher 2.0 acusado como `Wacatac.B!ml` pelo Defender: falso positivo confirmado (bootloader oficial do PyInstaller + código igual ao fonte); build do launcher com recurso de versão, sem UPX e bootloader compilado localmente passa no Defender — pytest/FSD; **não publicado** — `tools/build_launcher.py`, `docs/AUTOUPDATE.md`.
