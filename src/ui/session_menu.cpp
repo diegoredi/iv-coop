@@ -167,6 +167,60 @@ void SessionMenu::Draw(const MenuF9State& session, std::string_view lan_session,
     if (!feedback.empty()) DrawLine(y, locale_.Get(feedback));
 }
 
+std::optional<size_t> SessionMenu::ReadSkinPicker(size_t count, size_t worn) {
+    DWORD foreground_process = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &foreground_process);
+    const bool focused = foreground_process == GetCurrentProcessId();
+    constexpr std::array<int, 3> keys{VK_F4, VK_PRIOR, VK_NEXT};
+    std::array<bool, 3> pressed{};
+    for (size_t i = 0; i < keys.size(); ++i) {
+        const bool down = (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
+        pressed[i] = down && !skin_keys_down_[i] && focused;
+        skin_keys_down_[i] = down;
+    }
+    if (count == 0) {
+        skin_open_ = false;
+        return std::nullopt;
+    }
+    if (pressed[0]) {
+        if (!skin_open_) {
+            skin_open_ = true;
+            skin_index_ = worn < count ? worn : 0;
+            return std::nullopt;
+        }
+        skin_open_ = false;
+        if (skin_index_ < count && skin_index_ != worn) return skin_index_;
+        return std::nullopt;
+    }
+    if (!skin_open_) return std::nullopt;
+    if (pressed[1]) skin_index_ = (skin_index_ + count - 1) % count;
+    if (pressed[2]) skin_index_ = (skin_index_ + 1) % count;
+    return std::nullopt;
+}
+
+void SessionMenu::DrawSkinPicker(const std::vector<std::string>& skins, size_t worn, bool in_session) const {
+    if (!skin_open_ || skins.empty()) return;
+    const auto label = [this](const std::string& model) {
+        const auto key = "menu.skin." + model;
+        auto text = locale_.Get(key);
+        return text == key ? model : text; // no name for it: the model name itself
+    };
+    float y = 0.22f;
+    DrawLine(y, locale_.Get("menu.skin_title") + "  |  F4", {120, 200, 255, 255});
+    const size_t count = skins.size();
+    // The chosen one with up to two neighbours each side, each skin once.
+    const int before = static_cast<int>(std::min<size_t>(2, (count - 1) / 2));
+    const int after = static_cast<int>(std::min<size_t>(2, count - 1 - static_cast<size_t>(before)));
+    for (int offset = -before; offset <= after; ++offset) {
+        const size_t i = (skin_index_ + count + static_cast<size_t>(offset + static_cast<int>(count))) % count;
+        std::string row = (offset == 0 ? "> " : "   ") + label(skins[i]);
+        if (i == worn) row += "  (" + locale_.Get("menu.skin_worn") + ")";
+        DrawLine(y, row, offset == 0 ? common::PlayerColor{255, 255, 255, 255} : common::PlayerColor{170, 170, 170, 255});
+    }
+    DrawLine(y, locale_.Get("menu.skin_hint"));
+    if (!in_session) DrawLine(y, locale_.Get("menu.skin_session_only"), {255, 200, 80, 255});
+}
+
 std::string SessionMenu::ReadClipboard() {
     if (!OpenClipboard(GetForegroundWindow())) return {};
     const HANDLE data = GetClipboardData(CF_TEXT);

@@ -379,6 +379,19 @@ bool DecodeCutsceneSkipVote(const uint8_t* data, size_t size, CutsceneSkipVoteMs
     return r.ReadU8(out.player_id) && r.Remaining() == 0 && out.player_id < kMaxPlayers;
 }
 
+std::vector<uint8_t> EncodePlayerSkinChange(const PlayerSkinChangeMsg& msg) {
+    ByteWriter w;
+    w.WriteU8(msg.player_id);
+    w.WriteString(msg.skin_model);
+    return FramePacket(PacketType::PlayerSkinChange, w.Data());
+}
+
+bool DecodePlayerSkinChange(const uint8_t* data, size_t size, PlayerSkinChangeMsg& out) {
+    ByteReader r(data, size);
+    return r.ReadU8(out.player_id) && r.ReadString(out.skin_model, 64) && r.Remaining() == 0 &&
+           out.player_id < kMaxPlayers && !out.skin_model.empty();
+}
+
 std::vector<uint8_t> EncodeMissionPull(const SpawnPointMsg& msg) {
     auto framed = EncodeSpawnPoint(msg);
     PacketHeader hdr{};

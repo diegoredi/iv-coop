@@ -398,6 +398,7 @@ bool RageGameBridge::Refresh() {
     if (!local_ped_ && !IsRespawning()) episode_guard_.SetActiveEpisode(common::Episode::Unknown);
     if (!local_ped_ || active == common::Episode::Unknown) return false;
     local_car_ = CurrentCar(local_ped_);
+    TickLocalSkin();
     if (!local_car_ && Invoke<bool>(native::IS_CHAR_GETTING_IN_TO_A_CAR, local_ped_).value_or(false)) {
         ReserveLocalVehicleEntry(true);
     }
@@ -510,7 +511,7 @@ bool RageGameBridge::ReadLocalPlayerSnapshot(PlayerSnapshotMsg& out) const {
 }
 
 bool RageGameBridge::SpawnRemotePed(common::PlayerId id, const std::string& model, const Vec3& pos, float heading) {
-    if (id >= remote_peds_.size() || model.empty() || model != episode_guard_.SelectPartnerModel(model)) return false;
+    if (id >= remote_peds_.size() || model.empty() || model != episode_guard_.SelectSkin(model)) return false;
     const auto hash = Invoke<uint32_t>(native::GET_HASH_KEY, model.c_str()).value_or(0);
     if (!StreamModel(hash, native::IS_THIS_MODEL_A_PED)) return false;
     auto& ped = remote_peds_[id];
@@ -2747,6 +2748,78 @@ void RageGameBridge::UpdateRespawnInventory(common::Episode episode) {
             respawn_weapons_.push_back({slot, weapon, ammo});
         }
     }
+}
+
+// ---- Player skin (F4) ---------------------------------------------------------------------
+std::vector<std::string> RageGameBridge::AvailableSkins() const {
+    const auto episode = episode_guard_.ActiveEpisode();
+    if (episode != skins_episode_) {
+        available_skins_.clear();
+        for (const auto model : episode_guard_.Skins()) {
+            const std::string name(model);
+            const auto hash = Invoke<uint32_t>(native::GET_HASH_KEY, name.c_str()).value_or(0);
+            if (hash && Invoke<bool>(native::IS_MODEL_IN_CDIMAGE, hash).value_or(false) &&
+                Invoke<bool>(native::IS_THIS_MODEL_A_PED, hash).value_or(false)) available_skins_.push_back(name);
+        }
+        skins_episode_ = episode;
+    }
+    return available_skins_;
+}
+
+// CHANGE_PLAYER_MODEL gives the player a new ped: done only when nothing holds on to the old one (on foot,
+// in control, alive, no mission script running), and the weapons, health and armour move across.
+void RageGameBridge::TickLocalSkin() {
+    const auto same = [](const std::string& a, const std::string& b) {
+        return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+            return std::toupper(static_cast<unsigned char>(x)) == std::toupper(static_cast<unsigned char>(y));
+        });
+    };
+    if (same(wanted_skin_, worn_skin_) || game_time_ms_ < next_skin_try_ms_) return;
+    next_skin_try_ms_ = game_time_ms_ + 250;
+    const bool to_protagonist = same(wanted_skin_, "PLAYER");
+    if (!to_protagonist && !episode_guard_.IsSkinAllowed(wanted_skin_)) {
+        wanted_skin_ = worn_skin_;
+        return;
+    }
+    if (local_car_ || IsRespawning() || player_index_ < 0 || teleport_stage_ != 0 || revive_stage_ != 0 ||
+        Invoke<bool>(native::IS_CHAR_DEAD, local_ped_).value_or(true) ||
+        !Invoke<bool>(native::IS_PLAYER_CONTROL_ON, player_index_).value_or(false) ||
+        Invoke<bool>(native::GET_MISSION_FLAG).value_or(true)) return;
+    const auto hash = Invoke<uint32_t>(native::GET_HASH_KEY, to_protagonist ? "player" : wanted_skin_.c_str()).value_or(0);
+    if (!StreamModel(hash, native::IS_THIS_MODEL_A_PED)) return; // loading: try again shortly
+
+    struct Kept { uint32_t weapon; uint32_t ammo; };
+    std::vector<Kept> weapons;
+    for (uint32_t slot = 1; slot <= 11; ++slot) {
+        uint32_t weapon = 0, slot_ammo = 0, extra = 0, ammo = 0;
+        if (Invoke<void>(native::GET_CHAR_WEAPON_IN_SLOT, local_ped_, slot, &weapon, &slot_ammo, &extra) && weapon != 0 &&
+            Invoke<void>(native::GET_AMMO_IN_CHAR_WEAPON, local_ped_, weapon, &ammo)) weapons.push_back({weapon, ammo});
+    }
+    uint32_t current = 0, health = 0, armour = 0;
+    Invoke<bool>(native::GET_CURRENT_CHAR_WEAPON, local_ped_, &current);
+    Invoke<void>(native::GET_CHAR_HEALTH, local_ped_, &health);
+    Invoke<void>(native::GET_CHAR_ARMOUR, local_ped_, &armour);
+
+    if (!Invoke<void>(native::CHANGE_PLAYER_MODEL, player_index_, hash)) return;
+    Invoke<void>(native::MARK_MODEL_AS_NO_LONGER_NEEDED, hash);
+    int32_t ped = 0;
+    Invoke<void>(native::GET_PLAYER_CHAR, player_index_, &ped);
+    if (PedExists(ped)) {
+        local_ped_ = ped;
+        if (!to_protagonist) Invoke<void>(native::SET_CHAR_DEFAULT_COMPONENT_VARIATION, ped);
+        for (const auto& kept : weapons) {
+            Invoke<void>(native::GIVE_WEAPON_TO_CHAR, ped, kept.weapon, kept.ammo, false);
+            Invoke<void>(native::SET_CHAR_AMMO, ped, kept.weapon, kept.ammo);
+        }
+        if (current) Invoke<void>(native::SET_CURRENT_CHAR_WEAPON, ped, current, true);
+        if (health > 0) Invoke<void>(native::SET_CHAR_HEALTH, ped, health);
+        uint32_t now_armour = 0;
+        Invoke<void>(native::GET_CHAR_ARMOUR, ped, &now_armour);
+        if (armour > now_armour) Invoke<void>(native::ADD_ARMOUR_TO_CHAR, ped, armour - now_armour);
+        RefreshInvincibility();
+    }
+    worn_skin_ = to_protagonist ? "PLAYER" : wanted_skin_;
+    common::logging::LogInfo("Skin worn: " + worn_skin_ + " (" + std::to_string(weapons.size()) + " weapon(s) kept).");
 }
 
 void RageGameBridge::ResetSession() {

@@ -125,6 +125,13 @@ public:
     // the native GTA IV's online scripts use, instead of NPC peds. Partners respawn in the new mode.
     virtual void SetExperimentalPlayerPeds(bool /*enabled*/, common::PlayerId /*local_player_id*/) {}
     virtual bool ExperimentalPlayerPeds() const { return false; }
+    // Player skin (F4): the model the local player should wear ("PLAYER" = the protagonist). The bridge
+    // changes it when it is safe (on foot, in control, alive, no mission running) and keeps weapons,
+    // health and armour. Called every tick; repeats are free.
+    virtual void SetLocalSkin(const std::string& /*model*/) {}
+    virtual std::string WornSkin() const { return "PLAYER"; }
+    // The active episode's skins that exist in its game files (IS_MODEL_IN_CDIMAGE), in manifest order.
+    virtual std::vector<std::string> AvailableSkins() const { return {}; }
 
     // Phase 3: the local game's mission/cutscene state, and skipping the running cutscene.
     struct MissionStatus {

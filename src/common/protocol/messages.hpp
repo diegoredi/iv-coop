@@ -166,6 +166,13 @@ struct CutsceneSkipVoteMsg {
     PlayerId player_id = 0;
 };
 
+// Client -> host: the skin this player now wears (F4 menu). The host checks it against its episode's
+// skins and re-sends the roster, which carries every player's skin; never re-sent by a client.
+struct PlayerSkinChangeMsg {
+    PlayerId player_id = 0;
+    std::string skin_model;
+};
+
 // Shared wanted level (host-authoritative). Client -> host: "I now have more stars than the
 // session" (player_id = sender). Host -> clients: the session level everyone follows (player_id 0).
 struct WantedLevelMsg {
@@ -298,6 +305,8 @@ bool DecodeCheatNotice(const uint8_t* data, size_t size, CheatNoticeMsg& out);
 std::vector<uint8_t> EncodeMissionState(const MissionStateMsg& msg);
 bool DecodeMissionState(const uint8_t* data, size_t size, MissionStateMsg& out);
 std::vector<uint8_t> EncodeCutsceneSkipVote(const CutsceneSkipVoteMsg& msg);
+std::vector<uint8_t> EncodePlayerSkinChange(const PlayerSkinChangeMsg& msg);
+bool DecodePlayerSkinChange(const uint8_t* data, size_t size, PlayerSkinChangeMsg& out);
 bool DecodeCutsceneSkipVote(const uint8_t* data, size_t size, CutsceneSkipVoteMsg& out);
 std::vector<uint8_t> EncodeMissionReward(const MissionRewardMsg& msg);
 bool DecodeMissionReward(const uint8_t* data, size_t size, MissionRewardMsg& out);

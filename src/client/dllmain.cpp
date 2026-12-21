@@ -281,6 +281,19 @@ public:
             return;
         }
 
+        {
+            // F4 skin picker (works with the F9 menu open or closed).
+            const auto skins = bridge_->AvailableSkins();
+            const auto& chosen = runtime_.LocalSkin();
+            size_t worn = 0;
+            for (size_t i = 0; i < skins.size(); ++i) {
+                if (_stricmp(skins[i].c_str(), chosen.c_str()) == 0) worn = i;
+            }
+            if (const auto pick = menu_.ReadSkinPicker(skins.size(), worn)) runtime_.ChooseSkin(skins[*pick]);
+            const auto session_state = runtime_.Session().State();
+            menu_.DrawSkinPicker(skins, worn, session_state == features::session::ConnectionState::Hosting ||
+                                                  session_state == features::session::ConnectionState::Connected);
+        }
         const auto action = menu_.ReadAction();
         if (!menu_.IsOpen()) {
             StopLanSearch();

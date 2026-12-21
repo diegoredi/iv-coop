@@ -9,6 +9,7 @@ using ModelList = std::unordered_map<common::Episode, std::vector<std::string_vi
 
 struct EpisodeModels {
     ModelList default_partner_models;
+    ModelList skins; // the F4 menu's player skins ("skins" in data/episodes/*.json), PLAYER first
     ModelList sync_vehicle_models;
     ModelList weapons; // eWeapon names from data/episodes/<episode>.json
 
@@ -70,6 +71,25 @@ std::string_view EpisodeGuard::SelectPartnerModel(std::string_view requested) co
     if (models.empty()) return {};
     const auto match = std::ranges::find_if(models, [&](auto model) { return MatchesModel(model, requested); });
     return match == models.end() ? models.front() : *match;
+}
+
+std::span<const std::string_view> EpisodeGuard::Skins() const {
+    return FindModels(Models().skins, active_episode_);
+}
+
+std::string_view EpisodeGuard::SelectSkin(std::string_view requested) const {
+    const auto skins = Skins();
+    // PLAYER (the protagonist) stays on the default partner models for a partner's copy: two of the same
+    // protagonist would be confusing. Any other listed skin is shown as chosen.
+    if (!MatchesModel("PLAYER", requested)) {
+        const auto match = std::ranges::find_if(skins, [&](auto model) { return MatchesModel(model, requested); });
+        if (match != skins.end()) return *match;
+    }
+    return SelectPartnerModel(requested);
+}
+
+bool EpisodeGuard::IsSkinAllowed(std::string_view requested) const {
+    return std::ranges::any_of(Skins(), [&](auto model) { return MatchesModel(model, requested); });
 }
 
 std::span<const std::string_view> EpisodeGuard::VehicleModels() const {

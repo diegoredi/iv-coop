@@ -39,7 +39,8 @@ public:
     void UpdateInterpolation(uint64_t now_ms, uint64_t interp_delay_ms = common::kDefaultInterpolationDelayMs);
 
     void ApplyRemoteSnapshot(const common::protocol::PlayerSnapshotMsg& msg, uint64_t receive_time_ms);
-    void SetRemoteSkin(common::PlayerId id, const std::string& skin_model);
+    // True when a spawned copy now wears the wrong skin: the caller despawns it, and it is spawned again.
+    bool SetRemoteSkin(common::PlayerId id, const std::string& skin_model);
     void MarkSpawned(common::PlayerId id, bool spawned);
     void RemovePlayer(common::PlayerId id);
     void ClearAll();

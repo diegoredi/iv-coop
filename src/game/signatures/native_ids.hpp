@@ -7,6 +7,7 @@
 // take new IDs from the same catalog (e.g. NativeFunction/SC-CL bin/include/GTAIV/natives32.h).
 namespace ivcoop::game::native {
 
+inline constexpr uint32_t ADD_ARMOUR_TO_CHAR = 0x1C623537;
 inline constexpr uint32_t ADD_BLIP_FOR_CHAR = 0x19A64C5D;
 inline constexpr uint32_t ADD_EXPLOSION = 0x32DA5E3A;
 inline constexpr uint32_t ADD_SCORE = 0x537379A8;
@@ -169,6 +170,7 @@ inline constexpr uint32_t SET_CHAR_CANT_BE_DRAGGED_OUT = 0x2E5C36C0;
 inline constexpr uint32_t SET_CHAR_COLLISION = 0x2A7413EB;
 inline constexpr uint32_t SET_CHAR_COORDINATES = 0x689D0F5F;
 inline constexpr uint32_t SET_CHAR_COORDINATES_NO_OFFSET = 0x57C758F0;
+inline constexpr uint32_t SET_CHAR_DEFAULT_COMPONENT_VARIATION = 0x4FB30DB6;
 inline constexpr uint32_t SET_CHAR_DUCKING_TIMED = 0x003A7647;
 inline constexpr uint32_t SET_CHAR_HEADING = 0x46B5523B;
 inline constexpr uint32_t SET_CHAR_HEALTH = 0x575E2880;

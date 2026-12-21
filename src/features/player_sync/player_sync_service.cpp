@@ -64,11 +64,15 @@ void PlayerSyncService::ApplyRemoteSnapshot(const common::protocol::PlayerSnapsh
     }
 }
 
-void PlayerSyncService::SetRemoteSkin(common::PlayerId id, const std::string& skin_model) {
-    if (id >= common::kMaxPlayers || skin_model.empty()) return;
+bool PlayerSyncService::SetRemoteSkin(common::PlayerId id, const std::string& skin_model) {
+    if (id >= common::kMaxPlayers || skin_model.empty()) return false;
     RemotePlayerState& p = remote_players_[id];
     p.player_id = id;
+    if (p.skin_model == skin_model) return false;
+    const bool respawn = p.spawned; // a copy already in the game wears the old skin: spawn it again
     p.skin_model = skin_model;
+    if (respawn) p.spawned = false;
+    return respawn;
 }
 
 void PlayerSyncService::MarkSpawned(common::PlayerId id, bool spawned) {

@@ -73,6 +73,9 @@ public:
     bool EnterNearestPartnerCarAsPassenger() override;
     void SetExperimentalPlayerPeds(bool enabled, common::PlayerId local_player_id) override;
     bool ExperimentalPlayerPeds() const override { return player_peds_; }
+    void SetLocalSkin(const std::string& model) override { wanted_skin_ = model.empty() ? "PLAYER" : model; }
+    std::string WornSkin() const override { return worn_skin_; }
+    std::vector<std::string> AvailableSkins() const override;
     MissionStatus ReadMissionStatus() override;
     bool SkipCutscene() override;
     std::optional<int32_t> ReadLocalMoney() const override;
@@ -224,6 +227,13 @@ private:
     float frame_seconds_ = 1.0f / 60.0f;
     struct RespawnWeapon { uint32_t slot; uint32_t weapon; uint32_t ammo; };
     std::vector<RespawnWeapon> respawn_weapons_;
+    // Player skin (F4): wanted by the runtime, worn now, and when to try again.
+    std::string wanted_skin_ = "PLAYER";
+    std::string worn_skin_ = "PLAYER";
+    uint32_t next_skin_try_ms_ = 0;
+    mutable common::Episode skins_episode_ = common::Episode::Unknown;
+    mutable std::vector<std::string> available_skins_;
+    void TickLocalSkin();
     common::Episode inventory_episode_ = common::Episode::Unknown;
     std::optional<uint32_t> respawn_death_ms_;
     std::optional<uint32_t> respawn_ready_ms_;

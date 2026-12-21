@@ -4,6 +4,9 @@
 #include "ui/overlay_manager.hpp"
 
 #include <array>
+#include <optional>
+#include <string>
+#include <vector>
 #include <string_view>
 
 namespace ivcoop::ui {
@@ -33,6 +36,11 @@ public:
     // "<player> <message>" line (e.g. a blocked cheat), drawn whether or not the menu is open.
     void DrawNotice(const std::string& player_name, const std::string& message_key) const;
     bool IsOpen() const noexcept { return open_; }
+    // F4 skin picker: F4 opens it on the worn skin, PageUp/PageDown browse, F4 again closes it and returns
+    // the index to wear (nothing when it did not change).
+    std::optional<size_t> ReadSkinPicker(size_t count, size_t worn);
+    void DrawSkinPicker(const std::vector<std::string>& skins, size_t worn, bool in_session) const;
+    bool SkinPickerOpen() const noexcept { return skin_open_; }
 
     static std::string ReadClipboard();
     static bool CopyInvite(const std::string& invite);
@@ -45,6 +53,9 @@ private:
     bool enter_key_down_ = false;
     bool mission_key_down_ = false;
     bool open_ = false;
+    bool skin_open_ = false;
+    size_t skin_index_ = 0;
+    std::array<bool, 3> skin_keys_down_{};
 };
 
 } // namespace ivcoop::ui

@@ -68,6 +68,8 @@ public:
 
     std::optional<PlayerSlot> GetSlotByPeer(uint8_t peer_id) const;
     std::optional<PlayerSlot> GetSlotByPlayerId(common::PlayerId player_id) const;
+    // Host: a player's skin changed (already validated); false if the slot is empty or nothing changed.
+    bool SetPlayerSkin(common::PlayerId player_id, const std::string& skin_model);
     uint8_t ConnectedPlayerCount() const noexcept;
 
     ConnectionState State() const noexcept { return state_; }

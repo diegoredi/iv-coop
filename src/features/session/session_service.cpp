@@ -107,6 +107,14 @@ void SessionService::ApplyRoster(const common::protocol::PlayerRosterMsg& roster
     }
 }
 
+bool SessionService::SetPlayerSkin(common::PlayerId player_id, const std::string& skin_model) {
+    if (player_id >= common::kMaxPlayers || skin_model.empty() || skin_model.size() > 64) return false;
+    PlayerSlot& slot = slots_[player_id];
+    if (!slot.occupied || slot.skin_model == skin_model) return false;
+    slot.skin_model = skin_model;
+    return true;
+}
+
 void SessionService::SetInviteEndpoint(const std::array<uint8_t, 4>& ipv4, uint16_t port) {
     if (state_ != ConnectionState::Hosting) return;
     common::protocol::InviteEndpoint ep;

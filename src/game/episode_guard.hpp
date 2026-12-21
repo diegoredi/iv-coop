@@ -21,6 +21,12 @@ public:
     bool IsAssetAllowed(const std::string& asset_name) const;
     bool CanJoinHostEpisode(common::Episode host_ep) const noexcept;
     std::string_view SelectPartnerModel(std::string_view requested) const;
+    // Player skins of the active episode ("skins" in data/episodes/*.json; PLAYER = the protagonist).
+    std::span<const std::string_view> Skins() const;
+    bool IsSkinAllowed(std::string_view requested) const;
+    // The model a partner's copy is spawned with: their skin if it is listed here, otherwise a default
+    // partner model (also for PLAYER, so two protagonists are never on screen).
+    std::string_view SelectSkin(std::string_view requested) const;
     bool IsVehicleModelAllowed(std::string_view requested) const;
     // Any vehicle can be synced: a model listed in the manifest ("TAXI") or a raw model hash
     // written as "#1A2B3C4D". The bridge still checks IS_MODEL_IN_CDIMAGE + IS_THIS_MODEL_A_VEHICLE

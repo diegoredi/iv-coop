@@ -95,7 +95,6 @@ bool CoopRuntime::HostSession(
     Disconnect();
     local_player_name_ = host_name.empty() ? "Host" : host_name;
     local_player_name_.resize(std::min<size_t>(local_player_name_.size(), 64));
-    local_skin_model_ = "player";
     const common::Episode active_ep = bridge_->GetCurrentEpisode();
     episode_guard_.SetActiveEpisode(active_ep);
     LogInfo("Host requested on UDP port " + std::to_string(port) + " as '" + local_player_name_ + "' (" +
@@ -696,7 +695,7 @@ bool CoopRuntime::JoinDirect(
 ) {
     Disconnect();
     local_player_name_ = player_name.empty() ? "Player" : player_name;
-    local_skin_model_ = skin_model.empty() ? "player" : skin_model;
+    if (!skin_model.empty()) local_skin_model_ = skin_model;
     local_player_name_.resize(std::min<size_t>(local_player_name_.size(), 64));
     local_skin_model_.resize(std::min<size_t>(local_skin_model_.size(), 64));
 
@@ -901,6 +900,14 @@ void CoopRuntime::TickMainThread() {
     }
     episode_guard_.SetActiveEpisode(active_episode);
     main_queue_.Drain(SteadyNowMs());
+    {
+        // The chosen skin is worn during a session only: a single-player game (and its saves) keeps the
+        // protagonist.
+        const auto s = session_.State();
+        const bool in_session = s == features::session::ConnectionState::Hosting ||
+                                s == features::session::ConnectionState::Connected;
+        bridge_->SetLocalSkin(in_session ? local_skin_model_ : std::string("PLAYER"));
+    }
 
     const uint64_t now_ms = SteadyNowMs();
     const auto state = session_.State();
@@ -979,7 +986,7 @@ void CoopRuntime::TickMainThread() {
             const auto* rp = player_sync_.FindRemotePlayer(id);
             if (!rp) continue;
             if (!rp->spawned || !bridge_->HasRemotePed(id)) {
-                const std::string safe_model(episode_guard_.SelectPartnerModel(rp->skin_model));
+                const std::string safe_model(episode_guard_.SelectSkin(rp->skin_model));
                 TraceOnce("spawn partner ped");
                 if (!safe_model.empty() && bridge_->SpawnRemotePed(rp->player_id, safe_model, rp->position, rp->heading_rad)) {
                     player_sync_.MarkSpawned(rp->player_id, true);
@@ -1529,10 +1536,23 @@ void CoopRuntime::HandlePacketOnMainThread(const net::RawPacket& pkt, uint64_t r
             if (!common::protocol::DecodePlayerRoster(payload, payload_size, roster)) break;
             session_.ApplyRoster(roster);
             for (const auto& entry : roster.players) {
-                if (entry.player_id != session_.LocalPlayerId()) {
-                    player_sync_.SetRemoteSkin(entry.player_id, entry.skin_model);
+                if (entry.player_id != session_.LocalPlayerId() &&
+                    player_sync_.SetRemoteSkin(entry.player_id, entry.skin_model)) {
+                    bridge_->DespawnRemotePed(entry.player_id); // spawned again in the new skin
+                    LogInfo("Player " + std::to_string(entry.player_id + 1) + " now wears " + entry.skin_model + ".");
                 }
             }
+            break;
+        }
+        case PacketType::PlayerSkinChange: {
+            if (!hosting || !peer) break; // clients learn skins from the roster
+            common::protocol::PlayerSkinChangeMsg change;
+            if (!common::protocol::DecodePlayerSkinChange(payload, payload_size, change)) break;
+            if (peer->player_id != change.player_id || !episode_guard_.IsSkinAllowed(change.skin_model)) break;
+            if (!session_.SetPlayerSkin(change.player_id, change.skin_model)) break;
+            if (player_sync_.SetRemoteSkin(change.player_id, change.skin_model)) bridge_->DespawnRemotePed(change.player_id);
+            LogInfo("Player " + std::to_string(change.player_id + 1) + " now wears " + change.skin_model + ".");
+            BroadcastRoster();
             break;
         }
         case PacketType::PlayerDisconnect: {
@@ -1625,6 +1645,27 @@ void CoopRuntime::BroadcastParkedPose(const std::optional<std::pair<common::Enti
     if (const auto pose = vehicle_sync_.GetParkedPose(previous_seat->first)) {
         SendToSession(common::protocol::NetChannel::ReliableOrdered, common::protocol::EncodeVehicleParkedPose(*pose));
     }
+}
+
+bool CoopRuntime::ChooseSkin(const std::string& model) {
+    episode_guard_.SetActiveEpisode(bridge_->GetCurrentEpisode());
+    const auto skins = episode_guard_.Skins();
+    const auto match = std::ranges::find_if(skins, [&](std::string_view s) {
+        return s.size() == model.size() && std::equal(s.begin(), s.end(), model.begin(), [](char a, char b) {
+            return std::toupper(static_cast<unsigned char>(a)) == std::toupper(static_cast<unsigned char>(b));
+        });
+    });
+    if (match == skins.end()) return false;
+    local_skin_model_ = std::string(*match);
+    LogInfo("Skin chosen: " + local_skin_model_ + ".");
+    const auto state = session_.State();
+    if (state == features::session::ConnectionState::Hosting) {
+        if (session_.SetPlayerSkin(session_.LocalPlayerId(), local_skin_model_)) BroadcastRoster();
+    } else if (state == features::session::ConnectionState::Connected && transport_.IsConnectedToHost()) {
+        transport_.Send(0, common::protocol::NetChannel::ReliableOrdered,
+                        common::protocol::EncodePlayerSkinChange({session_.LocalPlayerId(), local_skin_model_}));
+    }
+    return true;
 }
 
 void CoopRuntime::BroadcastRoster() {

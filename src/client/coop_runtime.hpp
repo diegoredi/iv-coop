@@ -37,8 +37,13 @@ public:
         uint16_t port = common::kDefaultPort,
         uint32_t session_token = 0
     );
-    bool JoinByInviteCode(const std::string& invite_code, const std::string& player_name, const std::string& skin_model = "player");
-    bool JoinDirect(const std::string& host_ip, uint16_t port, uint32_t session_token, const std::string& player_name, const std::string& skin_model = "player");
+    // An empty skin keeps the one chosen in the F4 menu.
+    bool JoinByInviteCode(const std::string& invite_code, const std::string& player_name, const std::string& skin_model = {});
+    bool JoinDirect(const std::string& host_ip, uint16_t port, uint32_t session_token, const std::string& player_name, const std::string& skin_model = {});
+    // F4 menu: choose the local player's skin (a name from the episode's skins). Worn while in a session
+    // and shown on the partners' screens; back to the protagonist when the session ends.
+    bool ChooseSkin(const std::string& model);
+    const std::string& LocalSkin() const noexcept { return local_skin_model_; }
     bool CanReconnect() const noexcept;
     bool ReconnectLastSession();
     bool StartLanDiscovery() { return lan_discovery_.OpenListener(); }

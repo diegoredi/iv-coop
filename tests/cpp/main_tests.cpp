@@ -64,7 +64,11 @@ public:
         has_local_snap_ = true;
     }
 
-    bool SpawnRemotePed(ivcoop::common::PlayerId id, const std::string&, const ivcoop::common::Vec3&, float) override {
+    bool SpawnRemotePed(ivcoop::common::PlayerId id, const std::string& model, const ivcoop::common::Vec3&, float) override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            spawned_models[id] = model;
+        }
         spawned_count_.fetch_add(1);
         last_spawned_id_.store(id);
         return true;
@@ -80,9 +84,15 @@ public:
         update_count_.fetch_add(1);
     }
 
-    void DespawnRemotePed(ivcoop::common::PlayerId) override {
+    void DespawnRemotePed(ivcoop::common::PlayerId id) override {
         despawn_count_.fetch_add(1);
+        std::lock_guard<std::mutex> lock(mutex_);
+        ++despawns[id];
     }
+    void SetLocalSkin(const std::string& model) override { wanted_skin = model; }
+    std::map<ivcoop::common::PlayerId, std::string> spawned_models;
+    std::map<ivcoop::common::PlayerId, int> despawns;
+    std::string wanted_skin = "PLAYER";
 
     std::optional<int8_t> ReadLocalVehicle(ivcoop::common::PlayerId, ivcoop::common::protocol::VehicleSnapshotMsg& out) override {
         out = local_vehicle;
@@ -2186,6 +2196,83 @@ void TestPoliceAndExplosions() {
     host.Shutdown();
 }
 
+void TestSkins() {
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using ivcoop::client::CoopRuntime;
+    using ivcoop::features::session::ConnectionState;
+
+    // Manifest skins per episode: protagonist first, episode characters only where they exist.
+    ivcoop::game::EpisodeGuard guard;
+    CHECK(guard.Skins().empty());
+    guard.SetActiveEpisode(Episode::IV);
+    CHECK(!guard.Skins().empty() && guard.Skins().front() == "PLAYER");
+    CHECK(guard.IsSkinAllowed("ig_roman") && !guard.IsSkinAllowed("IG_BILLY") && !guard.IsSkinAllowed("NOPE"));
+    CHECK(guard.SelectSkin("ig_roman") == "IG_ROMAN");
+    CHECK(guard.SelectSkin("player") == guard.SelectPartnerModel("player")); // no second protagonist on screen
+    guard.SetActiveEpisode(Episode::TLAD);
+    CHECK(guard.IsSkinAllowed("IG_BILLY") && guard.SelectSkin("ig_billy") == "IG_BILLY");
+    CHECK(guard.SelectSkin("IG_ARMANDO") == guard.SelectPartnerModel("IG_ARMANDO")); // TBoGT only: default
+    guard.SetActiveEpisode(Episode::TBoGT);
+    CHECK(guard.IsSkinAllowed("IG_ARMANDO") && !guard.IsSkinAllowed("IG_BILLY"));
+
+    // Wire format.
+    PacketHeader hdr{};
+    const uint8_t* payload = nullptr;
+    size_t size = 0;
+    PlayerSkinChangeMsg change;
+    const auto bytes = EncodePlayerSkinChange({1, "IG_ROMAN"});
+    CHECK(UnframePacket(bytes, hdr, payload, size) && hdr.type == PacketType::PlayerSkinChange &&
+          DecodePlayerSkinChange(payload, size, change) && change.player_id == 1 && change.skin_model == "IG_ROMAN");
+    const auto empty = EncodePlayerSkinChange({1, ""});
+    CHECK(UnframePacket(empty, hdr, payload, size) && !DecodePlayerSkinChange(payload, size, change));
+    const auto bad_id = EncodePlayerSkinChange({kMaxPlayers, "IG_ROMAN"});
+    CHECK(UnframePacket(bad_id, hdr, payload, size) && !DecodePlayerSkinChange(payload, size, change));
+
+    // In a session: each side's choice reaches the other, whose copy is spawned again in it.
+    auto host_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    auto client_bridge = std::make_shared<FakeGameBridge>(Episode::IV);
+    host_bridge->SetLocalSnapshot({});
+    client_bridge->SetLocalSnapshot({});
+    CoopRuntime host;
+    CoopRuntime client;
+    host.Initialize(host_bridge);
+    client.Initialize(client_bridge);
+    CHECK(!client.ChooseSkin("IG_BILLY")); // not an IV skin
+    CHECK(client.ChooseSkin("ig_brucie") && client.LocalSkin() == "IG_BRUCIE"); // chosen before joining
+    client.TickMainThread();
+    CHECK(client_bridge->wanted_skin == "PLAYER"); // worn only in a session
+    CHECK(host.HostSession("Host", {127, 0, 0, 1}, 0, 3040u));
+    CHECK(client.JoinByInviteCode(host.Session().InviteCode(), "Guest"));
+    const auto pump = [&](int ticks, const auto& done) {
+        for (int i = 0; i < ticks && !done(); ++i) {
+            host.TickMainThread();
+            client.TickMainThread();
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    };
+    const PlayerId guest = 1;
+    pump(300, [&] { return client.Session().State() == ConnectionState::Connected && host_bridge->spawned_models.count(guest); });
+    CHECK(client_bridge->wanted_skin == "IG_BRUCIE");
+    CHECK(host_bridge->spawned_models[guest] == "IG_BRUCIE"); // the join carried it
+    // The guest changes skin mid-session: the host's copy is re-made in it.
+    CHECK(client.ChooseSkin("IG_LILJACOB"));
+    pump(300, [&] { return host_bridge->spawned_models[guest] == "IG_LILJACOB"; });
+    CHECK(host_bridge->spawned_models[guest] == "IG_LILJACOB" && host_bridge->despawns[guest] >= 1);
+    CHECK(host.Session().GetSlotByPlayerId(guest) && host.Session().GetSlotByPlayerId(guest)->skin_model == "IG_LILJACOB");
+    // The host changes too: the guest learns it from the roster.
+    const PlayerId host_id = host.Session().LocalPlayerId();
+    CHECK(host.ChooseSkin("IG_ROMAN") && host_bridge->wanted_skin != "IG_ROMAN");
+    pump(300, [&] { return client_bridge->spawned_models[host_id] == "IG_ROMAN"; });
+    CHECK(client_bridge->spawned_models[host_id] == "IG_ROMAN" && host_bridge->wanted_skin == "IG_ROMAN");
+    // Leaving the session puts the protagonist back.
+    client.Disconnect();
+    client.TickMainThread();
+    CHECK(client_bridge->wanted_skin == "PLAYER");
+    client.Shutdown();
+    host.Shutdown();
+}
+
 void TestMissionSync() {
     using namespace ivcoop::client;
     using namespace ivcoop::common;
@@ -2346,6 +2433,7 @@ int main(int argc, char** argv) {
     TestHostWorldMirror();
     TestWorldDamageAndCheats();
     TestMissionSync();
+    TestSkins();
     TestPoliceAndExplosions();
     TestSerializerAndMessages();
     TestLanSessionSelection();
