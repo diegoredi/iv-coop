@@ -195,7 +195,11 @@ inline VehicleSpin BlendVehicleRotation(const common::Quat& current, const commo
     const float sin_half = std::sqrt(std::max(0.0f, 1.0f - e.w * e.w));
     if (sin_half < 1e-5f) return {{0.0f, 0.0f, target_yaw_rate}, false};
     const float rate = std::min(2.0f * std::acos(std::min(1.0f, e.w)) / settle_seconds, max_rate);
-    return {{e.x / sin_half * rate, e.y / sin_half * rate, e.z / sin_half * rate}, false};
+    // Feed-forward the driver's own turn rate (as sa-coop does with the owner's angular velocity): with the
+    // error alone a steady turn always lagged ~rate x 0.2 s behind, and a bike's copy pointed outside the
+    // curve while it moved along it, sliding sideways.
+    return {{e.x / sin_half * rate, e.y / sin_half * rate,
+             std::clamp(e.z / sin_half * rate + target_yaw_rate, -max_rate - 3.0f, max_rate + 3.0f)}, false};
 }
 
 } // namespace ivcoop::game

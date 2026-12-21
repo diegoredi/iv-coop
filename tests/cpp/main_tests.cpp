@@ -2038,6 +2038,11 @@ void TestVehicleBlend() {
     CHECK(!spin.snap && std::fabs(spin.angular.y) > 0.5f); // the replica leans into the turn
     spin = BlendVehicleRotation(upright, lean(15.0f), 0.0f, FollowsDriverTilt(VehicleClass::Ground, false));
     CHECK(Near(spin.angular.y, 0.0f)); // a car leaves its roll to the suspension
+    // A steady turn: on target, the bike's copy still turns at the rider's rate (no lag outside the curve).
+    spin = BlendVehicleRotation(lean(10.0f), lean(10.0f), 0.8f, FollowsDriverTilt(VehicleClass::Bike, false));
+    CHECK(Near(spin.angular.z, 0.8f, 0.01f));
+    spin = BlendVehicleRotation(upright, lean(15.0f), 0.8f, true);
+    CHECK(spin.angular.z > 0.7f && std::fabs(spin.angular.y) > 0.5f);
     CHECK(AnchorReplicaBoat(0.2f, false) && !AnchorReplicaBoat(0.7f, false)); // anchors once stopped
     CHECK(AnchorReplicaBoat(0.7f, true) && !AnchorReplicaBoat(1.5f, true));   // releases only when it moves
     // A landed boat-style blend: height error is ignored, so buoyancy keeps it on the water.
