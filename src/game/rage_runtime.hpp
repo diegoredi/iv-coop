@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 namespace ivcoop::game::rage {
 
@@ -28,6 +29,10 @@ bool SetPedMoveSpeed(int32_t ped_handle, float x, float y, float z) noexcept;
 bool SetVehicleMoveSpeed(int32_t vehicle_handle, float x, float y, float z) noexcept;
 // Angular velocity (rad/s, world axes) through CPhysical::SetTurnSpeed; false if not resolved.
 bool SetVehicleTurnSpeed(int32_t vehicle_handle, float x, float y, float z) noexcept;
+// Every live ped/vehicle in the engine pool (script handles), so the host can mirror all of them and not
+// only what random-search natives happen to return. known_handle must be a live entity of that pool: the
+// pool layout is checked against CPool::GetAt for it first. False (and nothing listed) when unavailable.
+bool ListPoolHandles(bool vehicles, int32_t known_handle, std::vector<int32_t>& out);
 
 namespace detail {
 

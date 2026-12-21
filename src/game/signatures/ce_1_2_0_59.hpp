@@ -46,6 +46,15 @@ struct PhysicsAddresses {
     uintptr_t set_turn_speed = 0;  // void __thiscall CPhysical::SetTurnSpeed(const CVector*), 0 if not found
 };
 
+// CPool layout (RAGE, GTA IV): objects, per-slot flags, slot count, entry size. A slot is free when its
+// flag has bit 0x80; a live entity's script handle is (slot << 8) | flag. Never trusted blindly: the
+// runtime checks it against CPool::GetAt for a handle it already knows before listing a pool.
+inline constexpr size_t kPoolObjectsOffset = 0x0;
+inline constexpr size_t kPoolFlagsOffset = 0x4;
+inline constexpr size_t kPoolCountOffset = 0x8;
+inline constexpr size_t kPoolEntrySizeOffset = 0xC;
+inline constexpr uint8_t kPoolFreeFlag = 0x80;
+
 // set_object_rotation_velocity_handler: SET_OBJECT_INITIAL_ROTATION_VELOCITY, whose implementation
 // calls CPhysical::SetTurnSpeed (the twin of SetMoveSpeed that forwards to phInst vtable +0xB0).
 std::optional<PhysicsAddresses> ResolvePhysicsAddresses(

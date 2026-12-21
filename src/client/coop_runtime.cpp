@@ -810,6 +810,22 @@ void CoopRuntime::SyncLocalVehicle(uint64_t now_ms) {
     snapshot.driver_id = session_.LocalPlayerId();
     const int8_t seat = *detected_seat;
     const bool has_vehicle = seat >= 0 && episode_guard_.IsVehicleModelSyncable(snapshot.model_name);
+    // Guest getting into the driver's seat of a host traffic car: claim it now, not once seated. On the host
+    // that car keeps driving until the claim arrives, and the 2-4 s of the enter/jack animation left it too
+    // far away to be handed over (rejected, the guest thrown out, and the car gone from the host's view).
+    if (!transport_.IsHost() && seat < 0) {
+        if (const auto entry = bridge_->LocalWorldVehicleEntry();
+            entry && episode_guard_.IsVehicleModelSyncable(entry->second)) {
+            const auto claim = std::make_pair(entry->first, int8_t{0});
+            if (rejected_vehicle_seat_ == claim) return; // the host already refused this car
+            if (vehicle_sync_.FindPlayerSeat(snapshot.driver_id) != claim) {
+                LogInfo("Claiming traffic car (world id " + std::to_string(common::WorldVehicleId(entry->first)) +
+                        ") while getting in as driver.");
+                NotifyLocalVehicleOccupancy(entry->first, entry->second, 0, common::protocol::VehicleOccupancyAction::Entering);
+            }
+            return; // still getting in: no exit event for the claimed car
+        }
+    }
     if (rejected_vehicle_seat_) {
         if (has_vehicle && rejected_vehicle_seat_ == std::make_pair(snapshot.vehicle_net_id, seat)) return;
         rejected_vehicle_seat_.reset();

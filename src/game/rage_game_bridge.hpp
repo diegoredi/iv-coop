@@ -24,6 +24,7 @@ public:
     bool ReadLocalPlayerSnapshot(common::protocol::PlayerSnapshotMsg& out) const override;
     std::optional<int8_t> ReadLocalVehicle(common::PlayerId id, common::protocol::VehicleSnapshotMsg& out) override;
     void LeaveLocalVehicleSeat(common::EntityNetId vehicle, int8_t seat) override;
+    std::optional<std::pair<common::EntityNetId, std::string>> LocalWorldVehicleEntry() override;
     bool BindWorldVehicle(common::EntityNetId vehicle, const std::string& model, int8_t seat,
                           const common::Vec3* host_claim_position) override;
 
@@ -156,6 +157,7 @@ private:
     int32_t cinematic_car_ = 0;
     int32_t local_entry_car_ = 0;
     bool local_entering_car_ = false;
+    bool local_entry_as_driver_ = false; // entry started with the enter key (driver's door), not as passenger
     std::optional<uint32_t> last_vehicle_entry_ms_;
     common::EntityNetId next_vehicle_id_ = 0;
     std::array<RemotePed, common::kMaxPlayers> remote_peds_{};
@@ -231,10 +233,15 @@ private:
     std::unordered_map<int32_t, uint16_t> world_peds_;
     uint16_t next_world_id_ = 0;
     uint32_t world_probe_phase_ = 0;
+    uint32_t next_world_discovery_ms_ = 0;
+    std::vector<int32_t> pool_scratch_;
     bool IsPlayerOwnedCar(int32_t car) const;
     bool IsPlayerPed(int32_t ped) const;
     void TrackWorldCar(int32_t car);
     void TrackWorldPed(int32_t ped);
+    void ProbeWorldEntities(const std::vector<common::Vec3>& focus, bool cars, bool peds);
+    void DiscoverWorldEntities(const std::vector<common::Vec3>& focus);
+    std::string VehicleModelName(int32_t car) const;
     // Client: puppets of the host's entities.
     struct MirrorEntity {
         int32_t handle = 0;

@@ -25,6 +25,9 @@ public:
         common::PlayerId, common::protocol::VehicleSnapshotMsg&
     ) { return std::nullopt; }
     virtual void LeaveLocalVehicleSeat(common::EntityNetId, int8_t) {}
+    // Guest getting into the driver's seat of a car of the host's traffic (world mirror): its shared id and
+    // model, so the host can hand that exact car over before the enter animation ends.
+    virtual std::optional<std::pair<common::EntityNetId, std::string>> LocalWorldVehicleEntry() { return std::nullopt; }
     virtual bool BindWorldVehicle(common::EntityNetId, const std::string&, int8_t,
                                   const common::Vec3* /*host_claim_position*/) { return false; }
 

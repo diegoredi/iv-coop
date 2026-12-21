@@ -105,6 +105,8 @@ public:
     }
 
     ivcoop::common::EntityNetId bound_world_vehicle = 0;
+    std::optional<std::pair<ivcoop::common::EntityNetId, std::string>> world_entry;
+    std::optional<std::pair<ivcoop::common::EntityNetId, std::string>> LocalWorldVehicleEntry() override { return world_entry; }
 
     void ApplyRemoteVehicle(ivcoop::common::EntityNetId id, const std::string& model, const ivcoop::common::Vec3& pos,
                             const ivcoop::common::Quat&, const ivcoop::common::Vec3& velocity, bool airborne) override {
@@ -116,10 +118,13 @@ public:
     }
     bool last_vehicle_airborne = false;
 
-    void SetPedVehicleSeat(ivcoop::common::PlayerId, ivcoop::common::EntityNetId veh_id, int8_t seat, ivcoop::common::protocol::VehicleOccupancyAction) override {
+    void SetPedVehicleSeat(ivcoop::common::PlayerId, ivcoop::common::EntityNetId veh_id, int8_t seat,
+                           ivcoop::common::protocol::VehicleOccupancyAction action) override {
         last_veh_id_.store(veh_id);
         last_seat_.store(seat);
+        last_seat_action = action;
     }
+    ivcoop::common::protocol::VehicleOccupancyAction last_seat_action = ivcoop::common::protocol::VehicleOccupancyAction::Exited;
 
     void SetRemotePedIdentity(ivcoop::common::PlayerId id, const std::string& name, ivcoop::common::PlayerId slot) override {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1809,6 +1814,15 @@ void TestHostWorldMirror() {
     CHECK(client_bridge->local_leave_count == 1 && host_bridge->bound_world_vehicle == 0);
     client_bridge->local_seat = int8_t{-1};
     pump(8, [&] { observer.TickMainThread(); return false; });
+    // Getting in as driver: the claim reaches the host during the enter animation (before the host's copy
+    // drives away), and the guest sends no exit while it is still getting in.
+    client_bridge->world_entry = std::make_pair(canonical_id, std::string("#1234ABCD"));
+    pump(400, [&] { observer.TickMainThread(); return host_bridge->bound_world_vehicle == canonical_id; });
+    CHECK(host_bridge->bound_world_vehicle == canonical_id);
+    pump(20, [&] { observer.TickMainThread(); return false; });
+    CHECK(host_bridge->last_seat_action == ivcoop::common::protocol::VehicleOccupancyAction::Entering);
+    CHECK(client_bridge->local_leave_count == 1);
+    client_bridge->world_entry.reset();
     client_bridge->local_vehicle.vehicle_net_id = canonical_id;
     client_bridge->local_seat = int8_t{0};
     pump(400, [&] {

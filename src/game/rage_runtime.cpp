@@ -72,6 +72,35 @@ bool CallSetMoveSpeedGuarded(void* const* pool_slot, uintptr_t get_at, uintptr_t
     }
 }
 
+// Lists the live slots of a CPool after checking its layout against CPool::GetAt for a known handle.
+// No C++ objects here (required by __try). Returns the number of handles written, or -1.
+int ListPoolGuarded(void* const* pool_slot, uintptr_t get_at, int32_t known_handle, int32_t* out, int capacity,
+                    DWORD* fault_code) noexcept {
+    __try {
+        const auto* pool = static_cast<const uint8_t*>(*pool_slot);
+        if (!pool) return -1;
+        const auto* objects = *reinterpret_cast<const uint8_t* const*>(pool + signatures::kPoolObjectsOffset);
+        const auto* flags = *reinterpret_cast<const uint8_t* const*>(pool + signatures::kPoolFlagsOffset);
+        const uint32_t count = *reinterpret_cast<const uint32_t*>(pool + signatures::kPoolCountOffset);
+        const uint32_t entry_size = *reinterpret_cast<const uint32_t*>(pool + signatures::kPoolEntrySizeOffset);
+        if (!objects || !flags || count == 0 || count > 0x4000 || entry_size < 0x40 || entry_size > 0x10000) return -1;
+        const uint32_t slot = static_cast<uint32_t>(known_handle) >> 8;
+        if (slot >= count || (flags[slot] & signatures::kPoolFreeFlag) ||
+            flags[slot] != static_cast<uint8_t>(known_handle & 0xFF)) return -1;
+        void* const entity = reinterpret_cast<PoolGetAtFn>(get_at)(const_cast<uint8_t*>(pool), nullptr, known_handle);
+        if (entity != objects + static_cast<size_t>(slot) * entry_size) return -1;
+        int written = 0;
+        for (uint32_t i = 0; i < count && written < capacity; ++i) {
+            const uint8_t flag = flags[i];
+            if (flag & signatures::kPoolFreeFlag) continue;
+            out[written++] = static_cast<int32_t>((i << 8) | flag);
+        }
+        return written;
+    } __except (*fault_code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 // Natives that faulted once are not called again this session (the game state they touch is suspect).
 std::mutex g_faulted_mutex;
 std::vector<uint32_t> g_faulted_natives;
@@ -305,6 +334,39 @@ bool SetVehicleMoveSpeed(int32_t vehicle_handle, float x, float y, float z) noex
 
 bool SetVehicleTurnSpeed(int32_t vehicle_handle, float x, float y, float z) noexcept {
     return SetSpeed(true, true, vehicle_handle, x, y, z);
+}
+
+bool ListPoolHandles(bool vehicles, int32_t known_handle, std::vector<int32_t>& out) {
+    out.clear();
+    if (g_callback_thread.load(std::memory_order_acquire) != GetCurrentThreadId()) return false;
+    static bool disabled = false; // a fault or a layout mismatch turns it off for the session
+    if (disabled || known_handle <= 0 || !ResolvePhysics()) return false;
+    void* const* pool_slot = vehicles ? g_physics.vehicle_pool : g_physics.ped_pool;
+    if (!pool_slot || !g_physics.pool_get_at) return false;
+    constexpr int kCapacity = 1024;
+    static int32_t buffer[kCapacity];
+    DWORD fault_code = 0;
+    const int written = ListPoolGuarded(pool_slot, g_physics.pool_get_at, known_handle, buffer, kCapacity, &fault_code);
+    if (written < 0) {
+        static int mismatches = 0;
+        if (fault_code != 0 || ++mismatches >= 20) {
+            disabled = true;
+            char text[160]{};
+            std::snprintf(text, sizeof(text),
+                          "Engine pool listing disabled (%s 0x%08lX); the world mirror falls back to area searches.",
+                          fault_code ? "exception" : "layout mismatch, last handle", fault_code ? static_cast<unsigned long>(fault_code)
+                                                                                                 : static_cast<unsigned long>(known_handle));
+            common::logging::LogWarn(text);
+        }
+        return false;
+    }
+    static bool announced = false;
+    if (!announced) {
+        announced = true;
+        common::logging::LogInfo("Engine pool listing ready: the host mirrors every ped and vehicle near the players.");
+    }
+    out.assign(buffer, buffer + written);
+    return true;
 }
 
 bool detail::InvokeNative(uint32_t hash, std::span<const uint32_t> arguments, uint32_t& result) noexcept {
