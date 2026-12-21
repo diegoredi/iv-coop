@@ -36,7 +36,7 @@ public:
 private:
     struct Entity {
         common::protocol::WorldEntityState state;  // latest flags/model/seat + interpolated motion
-        // Shown at the present (sa-coop): batches come ~10x/s, so up to ~350 ms of dead reckoning.
+        // Shown at the present (sa-coop): batches come ~20x/s; up to 350 ms of dead reckoning covers lost ones.
         net::SnapshotBuffer ped_buffer{16, 350};
         net::VehicleSnapshotBuffer vehicle_buffer{16, 350};
     };

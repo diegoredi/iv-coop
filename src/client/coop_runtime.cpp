@@ -479,7 +479,7 @@ void CoopRuntime::TickWorldMirror(uint64_t now_ms) {
     constexpr float send_radius = 120.0f;   // entities a client sees around itself
     if (transport_.IsHost()) {
         if (now_ms < next_world_batch_ms_ || session_.ConnectedPlayerCount() < 2) return;
-        next_world_batch_ms_ = now_ms + 100; // ~10 Hz
+        next_world_batch_ms_ = now_ms + 50; // ~20 Hz (was 10): less to dead-reckon between updates
         if (bridge_->IsWorldSimulationPaused()) return;
         common::protocol::PlayerSnapshotMsg self;
         if (!bridge_->ReadLocalPlayerSnapshot(self)) return;

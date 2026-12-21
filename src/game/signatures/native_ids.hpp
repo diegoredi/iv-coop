@@ -40,6 +40,7 @@ inline constexpr uint32_t DOES_VEHICLE_EXIST = 0x67A42263;
 inline constexpr uint32_t DONT_DISPATCH_COPS_FOR_PLAYER = 0x63B87EBE;
 inline constexpr uint32_t DO_SCREEN_FADE_IN = 0x04D72200;
 inline constexpr uint32_t DO_SCREEN_FADE_OUT = 0x65DE621C;
+inline constexpr uint32_t FIRE_PED_WEAPON = 0x25BB7D67;
 inline constexpr uint32_t FIRE_SINGLE_BULLET = 0x30975326;
 inline constexpr uint32_t FORCE_CAR_LIGHTS = 0x71B81DE7;
 inline constexpr uint32_t FORCE_WEATHER_NOW = 0x63737D31;

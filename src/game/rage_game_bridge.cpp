@@ -739,6 +739,18 @@ void RageGameBridge::ShowRemoteShot(RemotePed& ped, const Vec3& from, float head
     constexpr float range = 60.0f;
     Invoke<void>(native::FIRE_SINGLE_BULLET, muzzle.x, muzzle.y, muzzle.z, muzzle.x + dir.x * range,
                  muzzle.y + dir.y * range, muzzle.z + dir.z * range, uint32_t{0});
+    // The shot's sound and muzzle flash (and the people around reacting to gunfire): FIRE_SINGLE_BULLET has
+    // none. As in sa-coop the copy fires its own gun, but up into the sky along its aim, so the round hits
+    // nothing here: the partner's hits already arrive through the damage events and must not count twice.
+    if (!PedExists(ped.handle) || ped.weapon != ped.wanted_weapon || ped.weapon == 0) return;
+    uint32_t ammo = 0;
+    Invoke<void>(native::GET_AMMO_IN_CHAR_WEAPON, ped.handle, ped.weapon, &ammo);
+    if (ammo < 100) Invoke<void>(native::SET_CHAR_AMMO, ped.handle, ped.weapon, uint32_t{9999});
+    constexpr float kSkyPitch = 1.2f; // ~70 degrees up
+    constexpr float kSkyRange = 200.0f;
+    const Vec3 sky{from.x - std::sin(heading) * std::cos(kSkyPitch) * kSkyRange,
+                   from.y + std::cos(heading) * std::cos(kSkyPitch) * kSkyRange, from.z + std::sin(kSkyPitch) * kSkyRange};
+    Invoke<void>(native::FIRE_PED_WEAPON, ped.handle, sky.x, sky.y, sky.z);
 }
 
 bool RageGameBridge::SpawnPartnerAsPlayer(common::PlayerId id, uint32_t model_hash, const Vec3& pos) {
