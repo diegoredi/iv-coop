@@ -16,6 +16,17 @@
 ---
 
 ## Último passo
+**2026-12-21 — Claude (Claude Code) — rev. 44 publicada: launcher 2.1 (revisão 3) sem o falso positivo do antivírus**
+- **Pedido do usuário:** "Publicar rev. 44" (depois do diagnóstico abaixo).
+- `LAUNCHER_REVISION = 3`, `LAUNCHER_VERSION = "2.1"`. Pacotes gerados com o PyInstaller 6.22.3 do venv `.cache/pyi-venv` (bootloader compilado localmente), com recurso de versão (2.1.3) e sem UPX. **Os dois pacotes (público e privado) passaram no Windows Defender** (assinaturas 1.467.105.0). O público não contém nenhum IP (conferido arquivo por arquivo).
+- **Rev. 44** (`0.1.43-phase3-beta`, mesmo código do mod da rev. 43, protocolo 5):
+  - **GitHub:** release `v0.1.43-rev44` (`--latest`): `.asi` sem relay (SHA `17038b6f…`), `ivcoop-launcher-3-ec53489c….zip`, `latest.json` v2 com `launcher` revisão 3.
+  - **Proxmox:** `beta/` (`.asi` com relay, SHA `da3bcab7…`), espelho `beta/v2/` (com o zip do launcher 3) e pacote privado `beta/ivcoop-launcher-2.1.zip` (feeds, CA e relay; fora da web, 404 de propósito; cópia local em `dist/proxmox/ivcoop-launcher-2.1.zip`).
+  - **Verificado pela URL pública** nos três feeds (assinatura e SHA do `.asi` e do zip), e que um launcher de revisão 2 recebe a auto-atualização para a 3 pelos dois feeds v2 (a revisão 3 não recebe nada).
+- **Não verificado:** o launcher 2.1 aberto de verdade e a auto-atualização real 2.0 → 2.1 num PC; outros antivírus. Quem teve o 2.0 apagado pelo antivírus precisa baixar o zip do launcher 3 de novo.
+- Cache do CMake ficou com o relay (build do canal antigo).
+
+### Passo anterior — falso positivo do antivírus (Claude, 2026-12-21)
 **2026-12-21 — Claude (Claude Code) — antivírus acusa o launcher 2.0 do GitHub: falso positivo confirmado, pacote corrigido gerado localmente (NÃO publicado)**
 - **Relato do usuário:** o antivírus acusa trojan no launcher baixado do GitHub.
 - **Verificado:** o zip da release é idêntico ao gerado aqui (SHA `8c320603…`). O Windows Defender deste PC acusa `IV-COOP.exe` como `Trojan:Win32/Wacatac.B!ml` (`!ml` = heurística de aprendizado de máquina) e o apaga ao extrair. Conferência do conteúdo: seção `.text` idêntica ao bootloader oficial `runw.exe` do PyInstaller 6.22.3; os 5 módulos `ivcoop_*` iguais ao código-fonte (só a ordem de um `frozenset`, que é aleatória, difere); nenhum módulo fora da biblioteca padrão e das dependências declaradas. **Conclusão: falso positivo** (executável PyInstaller sem assinatura, sem recurso de versão, que baixa e troca arquivos).
@@ -278,7 +289,7 @@
 - **Endereços reais (IP público, Proxmox, CT103, roteador):** só no arquivo local `.cache/ivcoop-publisher/servers.local.md` (fora do git). Os documentos usam os marcadores `<IP_PUBLICO>`, `<IP_PROXMOX>`, `<IP_CT103>` e `<GATEWAY_LAN>`.
 - **Launcher 2.0 / GitHub Releases (desde a rev. 42):** canal principal no GitHub, espelho em `beta/v2/`, canal antigo em `beta/` para o launcher 1.x. Ver `docs/AUTOUPDATE.md`.
 - **Feed de atualização (launcher):** container **CT103 `ivcoop-updates`** no Proxmox `<IP_PROXMOX>` (SSH com chave), arquivos em `/srv/ivcoop-updates/beta/`. URL pública: `https://<IP_PUBLICO>:18443/ivcoop/beta/latest.json` (CA interna do Caddy). Chave de assinatura: `.cache/ivcoop-publisher/signing/release-private.pem`. Revisões assinadas ficam em `dist/proxmox/beta-revision-N/`. Passo a passo em `docs/AUTOUPDATE.md` e na seção "Publicar uma revisão" abaixo.
-- **Revisão publicada e verificada atualmente:** **43** (`0.1.42-phase3-beta`), **protocolo 5**, em dois canais: GitHub `v0.1.42-rev43` (`.asi` sem relay, SHA `ab012a7e…f68a`) + espelho `beta/v2/`, e canal antigo `beta/` (`.asi` com relay, SHA `a46fe83e…bea3`), todos verificados pela URL pública. Artefatos em `dist/github/release-43/` e `dist/proxmox/beta-revision-43/`; launcher 2.0 privado em `dist/proxmox/ivcoop-launcher-2.0.zip` e espelho em `dist/proxmox/feed/`.
+- **Revisão publicada e verificada atualmente:** **44** (`0.1.43-phase3-beta`), **protocolo 5**, launcher **2.1 (revisão 3)**, em dois canais: GitHub `v0.1.43-rev44` (`.asi` sem relay, SHA `17038b6f…`) + espelho `beta/v2/`, e canal antigo `beta/` (`.asi` com relay, SHA `da3bcab7…`), todos verificados pela URL pública. Artefatos em `dist/github/release-44/` e `dist/proxmox/beta-revision-44/`; launcher 2.1 privado em `dist/proxmox/ivcoop-launcher-2.1.zip` e espelho em `dist/proxmox/feed/`.
 - **`src/game/rage_game_bridge.cpp` foi reconstruído na rev. 40** depois de ser zerado (ver "Último passo"): parte das funções foi reescrita e precisa de teste geral no jogo.
 - **Mudanças da rev. 34:** desfazer completo de cheats (armas, carro gerado, clima); cover do parceiro.
 - **Mudanças da rev. 33:** experimento local (tecla = no F9) com parceiros como player peds via `CREATE_PLAYER`.
@@ -312,7 +323,7 @@
 ## Testes pendentes no jogo (em aberto)
 > Decisão do usuário (2026-12-20): seguir o desenvolvimento e deixar estes testes para depois. Ao testar, marque `[x]`, anote o resultado e guarde o `ivcoop.log` **dos dois PCs** (host e convidado). Todos usam a revisão publicada mais recente (protocolo 5 desde a rev. 38: todos na mesma revisão).
 
-**Rev. 43: correções de 2026-12-21** (prioridade; guardar o `ivcoop.log` dos dois PCs)
+**Revs. 43–44: correções de 2026-12-21** (launcher 2.1 na rev. 44: conferir que o 2.0 se atualiza sozinho e que o antivírus não acusa) (prioridade; guardar o `ivcoop.log` dos dois PCs)
 - [ ] Log do host: `Engine pool listing ready` (e não `Engine pool listing disabled`); `tracking N peds and M vehicles` com N/M variando, não preso no teto.
 - [ ] Convidado entra como motorista num carro do tráfego (andando e parado): log `Claiming traffic car` no convidado e `Traffic vehicle handed to player 2` no host; ele dirige e o host vê o carro andando. Se recusar, anotar a linha `Hand-over of traffic car … refused: <motivo>`.
 - [ ] Carro do parceiro e tráfego espelhado sem chiado de roda travada nem fumaça; sem tremer nas curvas.
@@ -453,6 +464,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-21 — Claude — Publicada **rev. 44** (`0.1.43-phase3-beta`, mod igual à rev. 43) com o **launcher 2.1 (revisão 3)** sem o falso positivo do Defender: GitHub `v0.1.43-rev44`, Proxmox `beta/`, `beta/v2/` e zip privado 2.1; feeds e auto-atualização 2 → 3 verificados pela URL pública; pacotes escaneados pelo Defender sem ameaças — `src/installer/ivcoop_launcher.py`, `dist/github/release-44/`, `dist/proxmox/beta-revision-44/`, `dist/proxmox/ivcoop-launcher-2.1.zip`.
 - 2026-12-21 — Claude — Launcher 2.0 acusado como `Wacatac.B!ml` pelo Defender: falso positivo confirmado (bootloader oficial do PyInstaller + código igual ao fonte); build do launcher com recurso de versão, sem UPX e bootloader compilado localmente passa no Defender — pytest/FSD; **não publicado** — `tools/build_launcher.py`, `docs/AUTOUPDATE.md`.
 - 2026-12-21 — Claude — Publicada **rev. 43** (`0.1.42-phase3-beta`): GitHub `v0.1.42-rev43` + Proxmox `beta/` e `beta/v2/`, os três verificados pela URL pública; Caddy do CT103 passou a servir o espelho `v2/` (antes 404) — `dist/github/release-43/`, `dist/proxmox/beta-revision-43/`, `dist/proxmox/feed/`, `/etc/ivcoop-updates/ivcoop-feed.caddy` (CT103).
 - 2026-12-21 — Claude — Correções do teste da rev. 42: convidado reivindica o carro do tráfego ao começar a entrar (não depois de sentado); motorista das réplicas com tarefa de dirigir (fim da roda travada); drive-by visível (arma com munição, taxa de tiro 0; mira no carro conta como drive-by); espelho do mundo pelos pools do motor, mais próximos primeiro e polícia com prioridade; `IS_VEH_WINDOW_INTACT` fora de motos — build sem avisos/CTest/42 pytest/FSD; **não publicado, não testado no jogo** — `src/game/rage_game_bridge.*`, `src/game/rage_runtime.*`, `src/game/game_bridge.hpp`, `src/game/signatures/*`, `src/client/coop_runtime.cpp`, `tests/cpp/main_tests.cpp`.
