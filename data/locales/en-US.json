@@ -210,5 +210,12 @@
   "menu.skin.M_Y_PMEDIC": "Paramedic",
   "menu.skin.M_Y_PRISON": "Prisoner",
   "menu.skin.M_Y_SWAT": "NOOSE (SWAT)",
-  "menu.skin.PLAYER": "Protagonist"
+  "menu.skin.PLAYER": "Protagonist",
+  "menu.steam_invite": "Invite a Steam friend",
+  "menu.steam_invite_open": "Steam's invite window is open: pick a friend. They join when they accept.",
+  "status.steam_preparing": "Preparing the Steam invite...",
+  "status.steam_ready": "Steam friends can be invited.",
+  "error.steam_lobby": "The Steam lobby could not be made: friends can join with the invite code.",
+  "error.steam_overlay": "Steam's overlay is off: turn it on in Steam (Settings > In Game) to invite friends.",
+  "error.steam_unavailable": "Steam is not available: start the game from Steam and log in."
 }

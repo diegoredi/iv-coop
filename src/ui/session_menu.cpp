@@ -143,6 +143,10 @@ void SessionMenu::Draw(const MenuF9State& session, std::string_view lan_session,
         if (has_multiple_lan_sessions) DrawLine(y, "8  " + locale_.Get("menu.next_lan_session"));
     } else {
         DrawLine(y, "4  " + locale_.Get("menu.disconnect"));
+        if (session.status_key == "status.connected_host" && !session.steam_key.empty()) {
+            DrawLine(y, session.steam_key == "status.steam_ready" ? "8  " + locale_.Get("menu.steam_invite")
+                                                                  : locale_.Get(session.steam_key));
+        }
         if (session.status_key == "status.connected_host" || session.status_key == "status.connected_client") {
             DrawLine(y, "6  " + locale_.Get("menu.board_taxi"));
             const auto ff = locale_.Get("menu.friendly_fire") + ": " +

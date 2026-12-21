@@ -7,7 +7,7 @@ Referência de lições aprendidas: *Liberty City Together* (`coopnet.asi`, v0.2
 | :--- | :--- | :--- | :--- | :--- |
 | **Sessão & Rede** | 2 a 4 jogadores | 2 a 4 jogadores (supera limite de 2 do LCT) | Todos | 1 |
 | **Sessão & Rede** | Host-Authoritative (save do Host manda) | Host dita episódio, mundo e progresso; backup automático de save antes de jogar | Todos | 1 / 3 |
-| **Sessão & Rede** | Invite Code + UPnP / NAT-punch / Relay TURN | ENet UDP + Invite Code + UPnP/STUN/NAT-punch + servidor relay opcional + LAN/VPN | Todos | 1 / 6 |
+| **Sessão & Rede** | Invite Code + UPnP / NAT-punch / Relay TURN | ENet UDP + Invite Code + UPnP/STUN/NAT-punch + servidor relay opcional + LAN/VPN + **convite pela Steam** (lobby privado + P2P da Valve, pela sessão Steam do próprio GTA IV; o SA:COOP usa o Spacewar 480) | Todos | 1 / 6 |
 | **Sessão & Rede** | Progressão própria do parceiro (dinheiro, look, skills) | Perfil co-op local por jogador (dinheiro, armas, roupas/skin, stats) isolado do save SP | Todos | 1 / 4 |
 | **Sessão & Rede** | Handshake & compatibilidade | Validação de protocolo, episódio (`GET_CURRENT_EPISODE`) e versão do executável | Todos | 1 |
 | **Sessão & Rede** | Pause não-destrutivo | Diferente do pause forçado do LCT: pause local por padrão, pause global opcional | Todos | 2 |

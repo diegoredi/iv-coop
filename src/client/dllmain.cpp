@@ -9,7 +9,7 @@
 #include "game/rage_game_bridge.hpp"
 #include "game/rage_runtime.hpp"
 #include "ui/session_menu.hpp"
-#include "net/steam/steam_probe.hpp"
+#include "net/steam/steam_session.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -281,7 +281,12 @@ public:
             StopLanSearch();
             return;
         }
-        TickSteamProbe();
+        StartSteam();
+        if (const auto join = runtime_.TakeSteamJoin()) {
+            StopLanSearch();
+            menu_.SetFeedback({});
+            runtime_.JoinThroughSteam(*join, name_);
+        }
 
         {
             // F4 skin picker (works with the F9 menu open or closed).
@@ -328,6 +333,10 @@ public:
             }
         } else if (action == SessionAction::NextLanSession && can_join) {
             lan_sessions_.SelectNext();
+        } else if (action == SessionAction::NextLanSession && state == ConnectionState::Hosting) {
+            // 8 while hosting: Steam's invite dialog.
+            const auto feedback = runtime_.InviteSteamFriends();
+            menu_.SetFeedback(feedback.empty() ? "menu.steam_invite_open" : feedback);
         } else if (action == SessionAction::Reconnect && runtime_.CanReconnect()) {
             StopLanSearch();
             runtime_.ReconnectLastSession();
@@ -365,20 +374,15 @@ public:
     }
 
 private:
-    // Steam way, stage 1: what the game's own Steam session offers, logged once per game start (10 s after
-    // the game is ready, so the game's Steam start is over).
-    void TickSteamProbe() {
-        const auto now = GetTickCount64();
-        if (steam_probe_state_ == 0) {
-            steam_probe_at_ms_ = now + 10000;
-            steam_probe_state_ = 1;
+    // The Steam way: the game's own Steam session, taken once the game is ready. Never destroyed: Steam holds
+    // its callbacks until the process ends.
+    void StartSteam() {
+        if (steam_started_) return;
+        steam_started_ = true;
+        auto* session = new net::steam::SteamSession(net::steam::FindGameSteamApi());
+        if (session->Start(GetCommandLineA())) {
+            runtime_.SetSteamLink(std::shared_ptr<net::steam::SteamSession>(session, [](net::steam::SteamSession*) {}));
         }
-        if (steam_probe_state_ != 1 || now < steam_probe_at_ms_) return;
-        if (!steam_probe_) steam_probe_.emplace(net::steam::FindGameSteamApi());
-        const bool ok = net::steam::TickGuarded(*steam_probe_, now);
-        for (const auto& line : steam_probe_->TakeLines()) common::logging::LogInfo(line);
-        if (!ok) common::logging::LogWarn("Steam probe: a Steam call faulted; probe stopped (the game goes on).");
-        if (!ok || steam_probe_->Report().done) steam_probe_state_ = 2;
     }
 
     void RefreshLanSearch() {
@@ -404,9 +408,7 @@ private:
     std::string name_ = ReadEnvironment("IVCOOP_NAME");
     net::LanSessionList lan_sessions_;
     uint64_t next_listener_attempt_ms_ = 0;
-    std::optional<net::steam::SteamProbe> steam_probe_;
-    int steam_probe_state_ = 0; // 0 = not scheduled, 1 = scheduled/running, 2 = over
-    uint64_t steam_probe_at_ms_ = 0;
+    bool steam_started_ = false;
     bool initialized_ = false;
     uint64_t banner_until_ms_ = 0;
     bool launcher_outdated_ = false;

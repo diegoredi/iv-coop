@@ -137,6 +137,10 @@ bool CoopRuntime::HostSession(
     } else if (relay_host_.empty()) {
         LogInfo("Relay disabled (IVCOOP_RELAY=off or not configured); hosting directly.");
     }
+    if (steam_ && steam_->Available() && transport_.AttachTunnel(steam_.get())) {
+        steam_->LeaveJoinedLobby();
+        steam_->HostLobby(token, static_cast<int>(common::kProtocolVersion), static_cast<int>(active_ep));
+    }
     BindTransportCallbacks();
     transport_.StartPollThread(5);
     last_lan_beacon_ms_ = 0;
@@ -693,9 +697,53 @@ bool CoopRuntime::JoinDirect(
     const std::string& player_name,
     const std::string& skin_model
 ) {
+    return StartJoin(JoinTarget{host_ip, port, session_token, player_name, skin_model});
+}
+
+bool CoopRuntime::JoinThroughSteam(const net::steam::SteamJoin& join, const std::string& player_name) {
+    if (!steam_ || !steam_->Available() || join.host == 0) return false;
+    if (join.protocol != static_cast<int>(common::kProtocolVersion)) {
+        Disconnect();
+        LogError("Steam invite: the host runs co-op protocol " + std::to_string(join.protocol) + ", this game " +
+                 std::to_string(common::kProtocolVersion) + " (error.version_mismatch).");
+        session_.SetDisconnected("error.version_mismatch");
+        SyncOverlayState();
+        return false;
+    }
+    if (join.episode != static_cast<int>(bridge_->GetCurrentEpisode())) {
+        Disconnect();
+        LogError("Steam invite: the host plays another episode (error.episode_mismatch).");
+        session_.SetDisconnected("error.episode_mismatch");
+        SyncOverlayState();
+        return false;
+    }
+    JoinTarget target{"steam", 0, join.token, player_name, {}};
+    target.steam_host = join.host;
+    return StartJoin(std::move(target));
+}
+
+std::optional<net::steam::SteamJoin> CoopRuntime::TakeSteamJoin() {
+    return steam_ ? steam_->TakeJoin() : std::nullopt;
+}
+
+std::string CoopRuntime::InviteSteamFriends() {
+    if (!steam_ || !steam_->Available() || session_.State() != features::session::ConnectionState::Hosting) {
+        return "error.steam_unavailable";
+    }
+    switch (steam_->HostedLobby()) {
+        case net::steam::LobbyState::Creating: return "status.steam_preparing";
+        case net::steam::LobbyState::Ready: return steam_->OpenInviteDialog() ? std::string() : "error.steam_overlay";
+        default: return "error.steam_lobby";
+    }
+}
+
+bool CoopRuntime::StartJoin(JoinTarget target) {
+    const std::string host_ip = target.host_ip;
+    const uint16_t port = target.port;
+    const uint32_t session_token = target.session_token;
     Disconnect();
-    local_player_name_ = player_name.empty() ? "Player" : player_name;
-    if (!skin_model.empty()) local_skin_model_ = skin_model;
+    local_player_name_ = target.player_name.empty() ? "Player" : target.player_name;
+    if (!target.skin_model.empty()) local_skin_model_ = target.skin_model;
     local_player_name_.resize(std::min<size_t>(local_player_name_.size(), 64));
     local_skin_model_.resize(std::min<size_t>(local_skin_model_.size(), 64));
 
@@ -707,7 +755,8 @@ bool CoopRuntime::JoinDirect(
     info.episode = active_ep;
     info.game_version = bridge_->GetExecutableVersion();
     session_.BeginClientConnecting(info, session_token);
-    LogInfo("Joining " + host_ip + ":" + std::to_string(port) + " as '" + local_player_name_ + "' (" +
+    LogInfo("Joining " + (target.steam_host ? std::string("the host through Steam") : host_ip + ":" + std::to_string(port)) +
+            " as '" + local_player_name_ + "' (" +
             DescribeHandshake(info.protocol_version, info.episode, info.game_version) + ").");
 
     if (!episode_guard_.CanJoinHostEpisode(active_ep) || info.game_version.empty()) {
@@ -716,14 +765,19 @@ bool CoopRuntime::JoinDirect(
         SyncOverlayState();
         return false;
     }
-    if (!transport_.Connect(host_ip, port, session_token)) {
+    const bool started = target.steam_host
+        ? steam_ && steam_->Available() && transport_.ConnectThroughTunnel(steam_.get(), target.steam_host)
+        : transport_.Connect(host_ip, port, session_token);
+    if (!started) {
         LogError("Join aborted: UDP transport could not start (error.connection_failed).");
         session_.SetDisconnected("error.connection_failed");
         SyncOverlayState();
         return false;
     }
 
-    pending_join_ = JoinTarget{host_ip, port, session_token, local_player_name_, local_skin_model_};
+    target.player_name = local_player_name_;
+    target.skin_model = local_skin_model_;
+    pending_join_ = target;
     BindTransportCallbacks();
     join_deadline_ms_ = SteadyNowMs() + kHandshakeTimeoutMs;
     transport_.StartPollThread(5);
@@ -740,12 +794,13 @@ bool CoopRuntime::CanReconnect() const noexcept {
 bool CoopRuntime::ReconnectLastSession() {
     if (!CanReconnect()) return false;
     const auto& target = *last_join_;
-    return JoinDirect(target.host_ip, target.port, target.session_token, target.player_name, target.skin_model);
+    return StartJoin(target);
 }
 
 void CoopRuntime::Disconnect() {
     if (transport_.IsRunning()) LogInfo("Closing co-op session.");
     transport_.Stop();
+    if (steam_) steam_->LeaveHostedLobby();
     if (bridge_->ExperimentalPlayerPeds()) bridge_->SetExperimentalPlayerPeds(false, session_.LocalPlayerId());
     if (environment_applied_) bridge_->ReleaseEnvironment();
     environment_applied_ = false;
@@ -900,6 +955,19 @@ void CoopRuntime::TickMainThread() {
     }
     episode_guard_.SetActiveEpisode(active_episode);
     main_queue_.Drain(SteadyNowMs());
+    if (steam_) {
+        steam_->Tick(SteadyNowMs());
+        auto& steam_key = overlay_.MenuState().steam_key;
+        steam_key.clear();
+        if (session_.State() == features::session::ConnectionState::Hosting && steam_->Available()) {
+            switch (steam_->HostedLobby()) {
+                case net::steam::LobbyState::Creating: steam_key = "status.steam_preparing"; break;
+                case net::steam::LobbyState::Ready: steam_key = "status.steam_ready"; break;
+                case net::steam::LobbyState::Failed: steam_key = "error.steam_lobby"; break;
+                default: break;
+            }
+        }
+    }
     // The chosen skin is worn at once, in a session or not (the user's choice: "Protagonist" in F4 brings
     // the protagonist back). Saving the game while wearing another skin is the player's call.
     bridge_->SetLocalSkin(local_skin_model_);

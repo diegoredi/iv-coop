@@ -11,6 +11,7 @@
 #include "game/game_bridge.hpp"
 #include "game/main_thread_queue.hpp"
 #include "net/lan_discovery.hpp"
+#include "net/steam/steam_link.hpp"
 #include "net/transport.hpp"
 #include "ui/overlay_manager.hpp"
 
@@ -45,6 +46,13 @@ public:
     bool ChooseSkin(const std::string& model);
     const std::string& LocalSkin() const noexcept { return local_skin_model_; }
     bool CanReconnect() const noexcept;
+    // Steam way: the game's Steam session (dllmain sets it when there is one). A hosted session gets a private
+    // Steam lobby; InviteSteamFriends opens Steam's invite dialog for it ("" = opened, else a feedback key). An
+    // invite accepted in Steam comes back from TakeSteamJoin, to be joined with JoinThroughSteam.
+    void SetSteamLink(std::shared_ptr<net::steam::SteamLink> link) { steam_ = std::move(link); }
+    std::string InviteSteamFriends();
+    std::optional<net::steam::SteamJoin> TakeSteamJoin();
+    bool JoinThroughSteam(const net::steam::SteamJoin& join, const std::string& player_name);
     bool ReconnectLastSession();
     bool StartLanDiscovery() { return lan_discovery_.OpenListener(); }
     void StopLanDiscovery() { lan_discovery_.Close(); }
@@ -108,7 +116,10 @@ private:
         uint32_t session_token;
         std::string player_name;
         std::string skin_model;
+        uint64_t steam_host = 0; // joined through Steam: the host's Steam id
     };
+    bool StartJoin(JoinTarget target);
+    std::shared_ptr<net::steam::SteamLink> steam_;
 
     void BindTransportCallbacks();
     void HandlePeerEventOnMainThread(const net::PeerEvent& ev);

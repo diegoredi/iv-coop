@@ -1,11 +1,13 @@
 #pragma once
 
 #include "common/protocol/packet_types.hpp"
+#include "net/datagram_tunnel.hpp"
 
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <string>
@@ -13,6 +15,10 @@
 #include <vector>
 
 namespace ivcoop::net {
+
+namespace detail {
+struct TunnelRoute;
+}
 
 struct NetworkMetrics {
     uint32_t rtt_ms = 0;
@@ -80,6 +86,15 @@ public:
     // 240.0.<cid>:1; their traffic is (un)wrapped by the ENet intercept and send hooks.
     bool StartRelayHosting(const std::string& relay_host, uint16_t control_port, uint32_t token);
     RelayInfo GetRelayInfo() const;
+
+    // Tunnel peers (e.g. Steam P2P): the tunnel carries ENet's datagrams for peers that appear to ENet as virtual
+    // addresses 241.0.<slot>:1. Host: after StartHost(), any admitted tunnel peer can connect. Client: connect to
+    // the tunnel peer `host_key` instead of an address. The tunnel must outlive the session (Stop() lets go of it).
+    bool AttachTunnel(DatagramTunnel* tunnel);
+    bool ConnectThroughTunnel(DatagramTunnel* tunnel, uint64_t host_key);
+    bool UsesTunnel() const;
+    // Internal: called from the ENet intercept hook (poll thread, mutex_ held). 1 = consumed, 0 = ENet goes on.
+    int HandleInterceptLocked(void* enet_host);
     // Internal: called from the ENet intercept hook (poll thread, mutex_ held).
     // Returns ENet intercept semantics: 1 = consumed, 0 = let ENet process (possibly rewritten).
     int HandleRelayDatagramLocked(void* enet_host);
@@ -130,6 +145,9 @@ private:
     };
 
     void RelayTickLocked(uint64_t now_ms);
+    void PumpTunnelLocked();
+    int HandleTunnelDatagramLocked(void* enet_host);
+    std::shared_ptr<detail::TunnelRoute> tunnel_;
     void SendRelayLocked(uint8_t type, const std::vector<uint8_t>& body);
 
     void FlushPendingSendsLocked();

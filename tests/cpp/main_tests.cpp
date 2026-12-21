@@ -1,4 +1,4 @@
-#include "net/steam/steam_probe.hpp"
+#include "net/steam/steam_session.hpp"
 #include "client/coop_runtime.hpp"
 #include "common/logging/log.hpp"
 #include "common/protocol/invite_code.hpp"
@@ -21,6 +21,8 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
+#include <deque>
 #include <stdexcept>
 #include <cstring>
 #include <sstream>
@@ -2199,102 +2201,315 @@ void TestPoliceAndExplosions() {
     host.Shutdown();
 }
 
+// A Steam network in one process: each link is a player's game, its key a Steam id.
+struct FakeSteamNet {
+    std::mutex mutex;
+    std::map<uint64_t, std::deque<std::pair<uint64_t, std::vector<uint8_t>>>> inbox;
+};
+
+class FakeSteamLink final : public ivcoop::net::steam::SteamLink {
+public:
+    FakeSteamLink(FakeSteamNet& net, uint64_t id) : net_(net), id_(id) {}
+    bool Available() const override { return true; }
+    void Tick(uint64_t) override {}
+    void HostLobby(uint32_t token, int protocol, int episode) override {
+        lobby = {id_, token, protocol, episode};
+        state = ivcoop::net::steam::LobbyState::Ready;
+    }
+    void LeaveHostedLobby() override { state = ivcoop::net::steam::LobbyState::None; }
+    void LeaveJoinedLobby() override { ++left_joined; }
+    ivcoop::net::steam::LobbyState HostedLobby() const override { return state; }
+    bool OpenInviteDialog() override { ++dialogs; return state == ivcoop::net::steam::LobbyState::Ready; }
+    std::optional<ivcoop::net::steam::SteamJoin> TakeJoin() override { auto j = join; join.reset(); return j; }
+    bool SendTo(uint64_t key, const uint8_t* data, size_t size) override {
+        std::lock_guard<std::mutex> lock(net_.mutex);
+        net_.inbox[key].emplace_back(id_, std::vector<uint8_t>(data, data + size));
+        ++sent;
+        return true;
+    }
+    bool ReceiveFrom(uint64_t& key, std::vector<uint8_t>& out) override {
+        std::lock_guard<std::mutex> lock(net_.mutex);
+        auto& q = net_.inbox[id_];
+        if (q.empty()) return false;
+        key = q.front().first;
+        out = std::move(q.front().second);
+        q.pop_front();
+        return true;
+    }
+    bool Admits(uint64_t key) override {
+        std::lock_guard<std::mutex> lock(members_mutex);
+        return members.count(key) != 0;
+    }
+    void AddMember(uint64_t key) {
+        std::lock_guard<std::mutex> lock(members_mutex);
+        members.insert(key);
+    }
+
+    ivcoop::net::steam::SteamJoin lobby{};
+    ivcoop::net::steam::LobbyState state = ivcoop::net::steam::LobbyState::None;
+    std::optional<ivcoop::net::steam::SteamJoin> join;
+    int dialogs = 0;
+    int left_joined = 0;
+    std::atomic<int> sent{0};
+
+private:
+    FakeSteamNet& net_;
+    uint64_t id_;
+    std::mutex members_mutex;
+    std::set<uint64_t> members;
+};
+
+void TestSteamJoin() {
+    using namespace ivcoop::common;
+    using ivcoop::client::CoopRuntime;
+    using ivcoop::features::session::ConnectionState;
+
+    FakeSteamNet net;
+    constexpr uint64_t kHostId = 76561190000000001ull, kGuestId = 76561190000000002ull, kStranger = 76561190000000003ull;
+    auto host_link = std::make_shared<FakeSteamLink>(net, kHostId);
+    auto guest_link = std::make_shared<FakeSteamLink>(net, kGuestId);
+    auto stranger_link = std::make_shared<FakeSteamLink>(net, kStranger);
+    auto host_bridge = std::make_shared<FakeGameBridge>(Episode::TLAD);
+    auto guest_bridge = std::make_shared<FakeGameBridge>(Episode::TLAD);
+    auto stranger_bridge = std::make_shared<FakeGameBridge>(Episode::TLAD);
+    host_bridge->SetLocalSnapshot({});
+    guest_bridge->SetLocalSnapshot({});
+    stranger_bridge->SetLocalSnapshot({});
+    CoopRuntime host, guest, stranger;
+    host.Initialize(host_bridge);
+    guest.Initialize(guest_bridge);
+    stranger.Initialize(stranger_bridge);
+    CHECK(host.InviteSteamFriends() == "error.steam_unavailable"); // no Steam
+    host.SetSteamLink(host_link);
+    guest.SetSteamLink(guest_link);
+    stranger.SetSteamLink(stranger_link);
+    CHECK(host.InviteSteamFriends() == "error.steam_unavailable"); // not hosting
+
+    CHECK(host.HostSession("Host", {127, 0, 0, 1}, 0, 4242u));
+    CHECK(host_link->state == ivcoop::net::steam::LobbyState::Ready && host_link->lobby.token == 4242u &&
+          host_link->lobby.protocol == static_cast<int>(kProtocolVersion) &&
+          host_link->lobby.episode == static_cast<int>(Episode::TLAD));
+    host.TickMainThread();
+    CHECK(host.Overlay().MenuState().steam_key == "status.steam_ready");
+    CHECK(host.InviteSteamFriends().empty() && host_link->dialogs == 1);
+
+    // The guest accepts the invite (Steam put it in the lobby): it joins through Steam only.
+    host_link->AddMember(kGuestId);
+    guest_link->join = host_link->lobby;
+    const auto join = guest.TakeSteamJoin();
+    CHECK(join && join->host == kHostId && !guest.TakeSteamJoin());
+    CHECK(guest.JoinThroughSteam(*join, "Guest"));
+    // A stranger who has the host's id but is not in the lobby gets nowhere.
+    CHECK(stranger.JoinThroughSteam(host_link->lobby, "Stranger"));
+    for (int i = 0; i < 400 && guest.Session().State() != ConnectionState::Connected; ++i) {
+        host.TickMainThread();
+        guest.TickMainThread();
+        stranger.TickMainThread();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(guest.Session().State() == ConnectionState::Connected);
+    CHECK(stranger.Session().State() != ConnectionState::Connected);
+    CHECK(host.Session().ConnectedPlayerCount() == 2);
+    CHECK(guest_link->sent.load() > 0 && host_link->sent.load() > 0);
+    // Game traffic flows both ways through Steam: the host sees the guest's copy.
+    for (int i = 0; i < 200 && host_bridge->spawned_count_.load() == 0; ++i) {
+        host.TickMainThread();
+        guest.TickMainThread();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(host_bridge->spawned_count_.load() > 0);
+    // Another episode or protocol is refused before any connection.
+    auto other = host_link->lobby;
+    other.episode = static_cast<int>(Episode::IV);
+    CHECK(!stranger.JoinThroughSteam(other, "Stranger") && stranger.Session().LastErrorKey() == "error.episode_mismatch");
+    other = host_link->lobby;
+    other.protocol = 1;
+    CHECK(!stranger.JoinThroughSteam(other, "Stranger") && stranger.Session().LastErrorKey() == "error.version_mismatch");
+    // Leaving the hosted session closes its lobby.
+    host.Disconnect();
+    CHECK(host_link->state == ivcoop::net::steam::LobbyState::None);
+    guest.Shutdown();
+    stranger.Shutdown();
+    host.Shutdown();
+}
+
+// The game's steam_api.dll, faked: one host, its lobby, a friend, a stranger.
 namespace fake_steam {
-bool running = true;
+using ivcoop::net::steam::CallbackBase;
 int32_t user = 1;
-bool logged_on = true;
-bool overlay = true;
-int completes_after = 1; // polls until the lobby call completes; < 0 = never
-int polls = 0;
-int lobby_result = 1;
 bool fault = false;
-int leaves = 0;
-int matchmaking_tag = 3, utils_tag = 2, user_tag = 1, net_tag = 4, friends_tag = 5;
-void Reset() { running = true; user = 1; logged_on = true; overlay = true; completes_after = 1; polls = 0; lobby_result = 1; fault = false; leaves = 0; }
+uint64_t self = 100;
+int lobby_type = -1;
+uint64_t lobby = 0x0186000000000077ull;
+std::map<std::string, std::string> data;
+std::vector<uint64_t> members;
+std::vector<uint64_t> accepted;
+int dialogs = 0;
+std::map<int, CallbackBase*> callbacks;
+std::deque<std::pair<uint64_t, std::vector<uint8_t>>> inbox;
+std::vector<std::pair<uint64_t, std::vector<uint8_t>>> outbox;
+int left = 0;
+uint64_t owner = 0;
+void Reset() {
+    user = 1; fault = false; self = 100; lobby_type = -1; data.clear(); members = {100}; accepted.clear(); dialogs = 0;
+    callbacks.clear(); inbox.clear(); outbox.clear(); left = 0; owner = 0;
+}
+int tag = 0;
 ivcoop::net::steam::SteamApi Api() {
     ivcoop::net::steam::SteamApi a;
-    a.is_steam_running = [] { return running; };
+    a.is_steam_running = [] { return true; };
     a.get_user = [] { return user; };
-    a.find_interface = [](int32_t, const char* v) -> void* {
-        const std::string s(v);
-        if (s == "SteamUser020") return &user_tag;
-        if (s == "SteamUtils009") return &utils_tag;
-        if (s == "SteamMatchMaking009") return &matchmaking_tag;
-        if (s == "SteamNetworking005") return &net_tag;
-        if (s == "SteamFriends017") return &friends_tag;
-        return nullptr;
-    };
+    a.find_interface = [](int32_t, const char*) -> void* { return &tag; };
+    a.register_callback = [](CallbackBase* cb, int id) { callbacks[id] = cb; };
+    a.unregister_callback = [](CallbackBase* cb) { std::erase_if(callbacks, [&](const auto& p) { return p.second == cb; }); };
+    a.user_steam_id = [](void*) { return self; };
+    a.user_logged_on = [](void*) { return true; };
     a.utils_app_id = [](void*) -> uint32_t { return 12210; };
-    a.utils_overlay_enabled = [](void*) { return overlay; };
-    a.user_logged_on = [](void*) { return logged_on; };
-    a.mm_create_lobby = [](void* mm, int type, int max) -> uint64_t {
+    a.utils_overlay_enabled = [](void*) { return true; };
+    a.utils_call_completed = [](void*, uint64_t call, bool* failed) { *failed = false; return call == 1 || call == 2; };
+    a.utils_call_result = [](void*, uint64_t call, void* out, int size, int expected, bool* failed) {
+        *failed = false;
+        if (call == 1 && expected == 513 && size == 16) { // LobbyCreated_t
+            const int32_t ok = 1;
+            std::memcpy(out, &ok, 4);
+            std::memcpy(static_cast<uint8_t*>(out) + 8, &lobby, 8);
+            return true;
+        }
+        if (call == 2 && expected == 504 && size == 24) { // LobbyEnter_t
+            std::memset(out, 0, 24);
+            std::memcpy(out, &lobby, 8);
+            const uint32_t success = 1;
+            std::memcpy(static_cast<uint8_t*>(out) + 16, &success, 4);
+            return true;
+        }
+        return false;
+    };
+    a.mm_create_lobby = [](void*, int type, int max) -> uint64_t {
         if (fault) throw std::runtime_error("fault");
-        return mm == &matchmaking_tag && type == 0 && max == 4 ? 77u : 0u;
+        lobby_type = type;
+        return max == 4 ? 1u : 0u;
     };
-    a.utils_call_completed = [](void*, uint64_t call, bool* failed) {
-        *failed = false;
-        return call == 77 && completes_after >= 0 && ++polls >= completes_after;
+    a.mm_join_lobby = [](void*, uint64_t l) -> uint64_t { return l == lobby ? 2u : 0u; };
+    a.mm_leave_lobby = [](void*, uint64_t) { ++left; };
+    a.mm_get_lobby_data = [](void*, uint64_t, const char* key) -> const char* {
+        const auto it = data.find(key);
+        return it == data.end() ? "" : it->second.c_str();
     };
-    a.utils_call_result = [](void*, uint64_t, void* out, int size, int expected, bool* failed) {
-        *failed = false;
-        if (size != 16 || expected != 513) return false;
-        const int32_t r = lobby_result;
-        const uint64_t lobby = 0x0186000000000042ull;
-        std::memcpy(out, &r, 4);
-        std::memcpy(static_cast<uint8_t*>(out) + 8, &lobby, 8);
+    a.mm_set_lobby_data = [](void*, uint64_t, const char* key, const char* value) { data[key] = value; return true; };
+    a.mm_lobby_owner = [](void*, uint64_t) { return owner; };
+    a.mm_member_count = [](void*, uint64_t) { return static_cast<int>(members.size()); };
+    a.mm_member_at = [](void*, uint64_t, int i) { return members[static_cast<size_t>(i)]; };
+    a.friends_invite_dialog = [](void*, uint64_t l) { if (l == lobby) ++dialogs; };
+    a.net_send = [](void*, uint64_t to, const void* d, uint32_t n, int type, int channel) {
+        if (type != 0 || channel != 0) return false;
+        outbox.emplace_back(to, std::vector<uint8_t>(static_cast<const uint8_t*>(d), static_cast<const uint8_t*>(d) + n));
         return true;
     };
-    a.mm_leave_lobby = [](void*, uint64_t lobby) { if (lobby == 0x0186000000000042ull) ++leaves; };
-    a.net_packet_available = [](void*, uint32_t* size, int) { *size = 0; return false; };
+    a.net_available = [](void*, uint32_t* n, int) {
+        *n = inbox.empty() ? 0 : static_cast<uint32_t>(inbox.front().second.size());
+        return !inbox.empty();
+    };
+    a.net_read = [](void*, void* out, uint32_t cap, uint32_t* n, uint64_t* from, int) {
+        if (inbox.empty()) return false;
+        auto& [who, bytes] = inbox.front();
+        *n = std::min<uint32_t>(cap, static_cast<uint32_t>(bytes.size()));
+        std::memcpy(out, bytes.data(), *n);
+        *from = who;
+        inbox.pop_front();
+        return true;
+    };
+    a.net_accept = [](void*, uint64_t remote) { accepted.push_back(remote); return true; };
+    a.net_close = [](void*, uint64_t) { return true; };
     return a;
+}
+template <class T>
+void Fire(int id, const T& value) {
+    T copy = value;
+    if (callbacks.count(id)) callbacks[id]->Run(&copy);
 }
 } // namespace fake_steam
 
-void TestSteamProbe() {
+void TestSteamSession() {
     using namespace ivcoop::net::steam;
-    const auto run = [](SteamApi api) {
-        SteamProbe probe(api);
-        for (uint64_t t = 0; t < 40000 && !probe.Report().done; t += 100) {
-            if (!TickGuarded(probe, t)) break;
-        }
-        return probe;
-    };
-    // No steam_api.dll in the game.
-    auto none = run(SteamApi{});
-    CHECK(none.Report().done && !none.Report().dll && none.TakeLines().size() == 1);
-    // Steam's dll but no session.
+    CHECK(ParseConnectLobby("GTAIV.exe +connect_lobby 109775241000000077 -windowed") == 109775241000000077ull);
+    CHECK(ParseConnectLobby("\"GTAIV.exe\" +connect_lobby  42") == 42 && ParseConnectLobby("GTAIV.exe") == 0);
+    CHECK(ParseConnectLobby("+connect_lobbyx 42") == 0 && ParseConnectLobby("+connect_lobby abc") == 0);
+
+    // No Steam session in the game: no Steam way.
     fake_steam::Reset();
     fake_steam::user = 0;
-    auto idle = run(fake_steam::Api());
-    CHECK(idle.Report().done && idle.Report().dll && !idle.Report().initialized && idle.Report().lobby == LobbyTest::NotTried);
-    // The whole way: a private lobby made and left at once.
+    {
+        SteamSession off(fake_steam::Api());
+        CHECK(!off.Start() && !off.Available());
+    }
+    CHECK(!SteamSession(SteamApi{}).Start());
+
+    // Hosting: a private lobby of 4 holding the session, its members let in, a stranger not.
     fake_steam::Reset();
-    fake_steam::completes_after = 3;
-    auto good = run(fake_steam::Api());
-    const auto& r = good.Report();
-    CHECK(r.done && r.initialized && r.logged_on && r.overlay && r.app_id == 12210);
-    CHECK(r.user && r.utils && r.matchmaking && r.networking && r.friends);
-    CHECK(r.lobby == LobbyTest::Created && r.lobby_result == 1 && fake_steam::leaves == 1);
-    const auto lines = good.TakeLines();
-    CHECK(lines.size() == 1 && lines[0].find("12210") != std::string::npos &&
-          lines[0].find("created and left") != std::string::npos);
-    CHECK(lines[0].find("42") == std::string::npos); // no lobby or Steam id in the log
-    CHECK(good.TakeLines().empty());
-    // Steam refuses the lobby; Steam never answers; offline: no lobby tried.
+    {
+        SteamSession host(fake_steam::Api());
+        CHECK(host.Start() && host.Available() && fake_steam::callbacks.size() == 2);
+        CHECK(!host.OpenInviteDialog());
+        host.HostLobby(4242, 5, 1);
+        CHECK(host.HostedLobby() == LobbyState::Creating && fake_steam::lobby_type == 0);
+        host.Tick(0);
+        CHECK(host.HostedLobby() == LobbyState::Ready && fake_steam::data["ivcoop_token"] == "4242" &&
+              fake_steam::data["ivcoop"] == "5" && fake_steam::data["ivcoop_episode"] == "1");
+        CHECK(host.OpenInviteDialog() && fake_steam::dialogs == 1);
+        fake_steam::members = {100, 200};
+        fake_steam::Fire(1202, uint64_t{200});
+        fake_steam::Fire(1202, uint64_t{300});
+        host.Tick(1000);
+        CHECK(host.Admits(200) && !host.Admits(300) && !host.Admits(100));
+        CHECK(fake_steam::accepted == std::vector<uint64_t>{200});
+        host.Tick(1000 + SteamSession::kSessionRequestWindowMs + 1); // the stranger's request runs out
+        fake_steam::members = {100, 200, 300};
+        host.Tick(1000 + SteamSession::kSessionRequestWindowMs + 2000);
+        CHECK(fake_steam::accepted.size() == 1);
+        // Datagrams go out unreliable on channel 0 and come in with their sender.
+        const uint8_t hello[3] = {1, 2, 3};
+        CHECK(host.SendTo(200, hello, 3) && fake_steam::outbox.size() == 1 && fake_steam::outbox[0].first == 200);
+        fake_steam::inbox.emplace_back(200, std::vector<uint8_t>{9, 8});
+        uint64_t from = 0;
+        std::vector<uint8_t> got;
+        CHECK(host.ReceiveFrom(from, got) && from == 200 && got == (std::vector<uint8_t>{9, 8}));
+        CHECK(!host.ReceiveFrom(from, got));
+        host.LeaveHostedLobby();
+        CHECK(host.HostedLobby() == LobbyState::None && !host.Admits(200) && fake_steam::left == 1);
+    }
+    CHECK(fake_steam::callbacks.empty()); // unregistered with the session
+
+    // An accepted invite: into the lobby, its session read, taken once.
     fake_steam::Reset();
-    fake_steam::lobby_result = 2;
-    CHECK(run(fake_steam::Api()).Report().lobby == LobbyTest::Failed);
+    fake_steam::self = 200;
+    fake_steam::owner = 100;
+    fake_steam::data = {{"ivcoop", "5"}, {"ivcoop_episode", "2"}, {"ivcoop_token", "777"}};
+    {
+        SteamSession guest(fake_steam::Api());
+        CHECK(guest.Start("GTAIV.exe +connect_lobby " + std::to_string(fake_steam::lobby)));
+        guest.Tick(0);
+        const auto join = guest.TakeJoin();
+        CHECK(join && join->host == 100 && join->token == 777 && join->protocol == 5 && join->episode == 2);
+        CHECK(!guest.TakeJoin());
+        fake_steam::Fire(1202, uint64_t{100}); // the host answers: let in
+        guest.Tick(10);
+        CHECK(fake_steam::accepted == std::vector<uint64_t>{100});
+        // A lobby that is not an IV-COOP session is left.
+        fake_steam::data.clear();
+        fake_steam::Fire(333, std::pair<uint64_t, uint64_t>{fake_steam::lobby, 100});
+        guest.Tick(20);
+        CHECK(!guest.TakeJoin() && fake_steam::left >= 2);
+    }
+
+    // A Steam call that faults turns the Steam way off without taking the game down.
     fake_steam::Reset();
-    fake_steam::completes_after = -1;
-    CHECK(run(fake_steam::Api()).Report().lobby == LobbyTest::TimedOut);
-    fake_steam::Reset();
-    fake_steam::logged_on = false;
-    CHECK(run(fake_steam::Api()).Report().lobby == LobbyTest::NotTried);
-    // A Steam call that faults ends the step without taking the game down.
-    fake_steam::Reset();
-    fake_steam::fault = true;
-    SteamProbe faulty(fake_steam::Api());
-    CHECK(!TickGuarded(faulty, 0) && !faulty.Report().done);
+    {
+        SteamSession faulty(fake_steam::Api());
+        CHECK(faulty.Start());
+        fake_steam::fault = true;
+        faulty.HostLobby(1, 5, 0);
+        CHECK(!faulty.Available() && faulty.HostedLobby() == LobbyState::Failed);
+    }
 }
 
 void TestSkins() {
@@ -2538,7 +2753,8 @@ int main(int argc, char** argv) {
     TestWorldDamageAndCheats();
     TestMissionSync();
     TestSkins();
-    TestSteamProbe();
+    TestSteamSession();
+    TestSteamJoin();
     TestPoliceAndExplosions();
     TestSerializerAndMessages();
     TestLanSessionSelection();

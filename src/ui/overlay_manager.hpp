@@ -31,6 +31,7 @@ struct MenuF9State {
     std::string invite_code;
     bool experimental_player_peds = false; // local option: partners as CREATE_PLAYER player peds
     std::string relay_key; // status.relay_* while hosting through the relay
+    std::string steam_key; // status.steam_* / error.steam_lobby while hosting with Steam
     bool can_reconnect = false;
     std::string direct_ip = "127.0.0.1";
     uint16_t direct_port = common::kDefaultPort;

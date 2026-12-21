@@ -210,5 +210,12 @@
   "menu.skin.M_Y_PMEDIC": "Paramédico",
   "menu.skin.M_Y_PRISON": "Presidiário",
   "menu.skin.M_Y_SWAT": "NOOSE (SWAT)",
-  "menu.skin.PLAYER": "Protagonista"
+  "menu.skin.PLAYER": "Protagonista",
+  "menu.steam_invite": "Convidar amigo da Steam",
+  "menu.steam_invite_open": "Janela de convite da Steam aberta: escolha o amigo. Ele entra quando aceitar.",
+  "status.steam_preparing": "Preparando o convite da Steam...",
+  "status.steam_ready": "Amigos da Steam podem ser convidados.",
+  "error.steam_lobby": "Não foi possível criar o lobby da Steam: amigos podem entrar pelo código de convite.",
+  "error.steam_overlay": "O overlay da Steam está desligado: ative em Steam > Configurações > Em jogo para convidar.",
+  "error.steam_unavailable": "Steam indisponível: abra o jogo pela Steam e faça login."
 }

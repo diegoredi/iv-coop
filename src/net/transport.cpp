@@ -8,6 +8,8 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <memory>
+#include <random>
 #include <variant>
 
 namespace ivcoop::net {
@@ -88,9 +90,45 @@ ENetAddress VirtualPeerAddress(uint16_t cid) noexcept {
     return addr;
 }
 
+// Tunnel peers (Steam P2P) appear to ENet as 241.0.<slot>:1. The tunnel's datagrams reach ENet as loopback
+// datagrams from the host's own socket, wrapped as "IVTN" + a per-session secret + the peer's key; the intercept
+// unwraps them and names the tunnel peer as their sender.
+constexpr uint8_t kTunnelPrefix0 = 241;
+constexpr uint8_t kTunnelPrefix1 = 0;
+constexpr uint8_t kTunnelMagic[4] = {'I', 'V', 'T', 'N'};
+constexpr size_t kTunnelSecretSize = 16;
+constexpr size_t kTunnelHeaderSize = 4 + kTunnelSecretSize + 8;
+constexpr size_t kTunnelMaxSlots = 64;
+constexpr size_t kTunnelMaxDatagram = ENET_PROTOCOL_MAXIMUM_MTU - kTunnelHeaderSize;
+constexpr uint32_t kTunnelMtu = 1100; // Steam's unreliable P2P packets carry at most 1200 bytes
+
+bool IsTunnelPeer(const ENetAddress& addr, uint16_t* slot = nullptr) noexcept {
+    uint8_t b[4];
+    std::memcpy(b, &addr.host, 4);
+    if (b[0] != kTunnelPrefix0 || b[1] != kTunnelPrefix1 || addr.port != kVirtualPort) return false;
+    if (slot) *slot = static_cast<uint16_t>((b[2] << 8) | b[3]);
+    return true;
+}
+
+ENetAddress TunnelPeerAddress(uint16_t slot) noexcept {
+    const uint8_t b[4] = {kTunnelPrefix0, kTunnelPrefix1, static_cast<uint8_t>(slot >> 8), static_cast<uint8_t>(slot)};
+    ENetAddress addr{};
+    std::memcpy(&addr.host, b, 4);
+    addr.port = kVirtualPort;
+    return addr;
+}
+
+uint32_t LoopbackHost() noexcept {
+    const uint8_t b[4] = {127, 0, 0, 1};
+    uint32_t host = 0;
+    std::memcpy(&host, b, 4);
+    return host;
+}
+
 std::string FormatEnetAddress(const ENetAddress& addr) {
     uint16_t cid = 0;
     if (IsVirtualPeer(addr, &cid)) return "relay-client-" + std::to_string(cid);
+    if (IsTunnelPeer(addr, &cid)) return "steam-peer-" + std::to_string(cid);
     char buf[64]{};
     if (enet_address_get_host_ip(&addr, buf, sizeof(buf)) == 0) {
         return std::string(buf);
@@ -216,9 +254,82 @@ int RelaySendHook(ENetSocket socket, const ENetAddress* address, const ENetBuffe
     return 1;
 }
 
-int ENET_CALLBACK RelayIntercept(ENetHost* host, ENetEvent*) {
+} // namespace
+
+namespace detail {
+// One session's tunnel: its socket, the peers' keys by slot, and the secret of its loopback frames.
+struct TunnelRoute {
+    DatagramTunnel* tunnel = nullptr;
+    ENetSocket socket = ENET_SOCKET_NULL;
+    uint16_t port = 0;
+    bool client = false; // a client talks to slot 0 (its host) only
+    std::array<uint8_t, kTunnelSecretSize> secret{};
+    std::mutex mutex;
+    std::vector<uint64_t> keys;
+
+    static constexpr uint16_t kNone = 0xFFFF;
+    uint16_t SlotOf(uint64_t key, bool add) {
+        std::lock_guard<std::mutex> lock(mutex);
+        for (size_t i = 0; i < keys.size(); ++i) {
+            if (keys[i] == key) return static_cast<uint16_t>(i);
+        }
+        if (!add || key == 0 || keys.size() >= kTunnelMaxSlots) return kNone;
+        keys.push_back(key);
+        return static_cast<uint16_t>(keys.size() - 1);
+    }
+    uint64_t KeyOf(uint16_t slot) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return slot < keys.size() ? keys[slot] : 0;
+    }
+};
+} // namespace detail
+
+namespace {
+std::mutex g_tunnel_mutex;
+std::vector<std::shared_ptr<detail::TunnelRoute>> g_tunnels;
+
+void RegisterTunnel(const std::shared_ptr<detail::TunnelRoute>& route) {
+    std::lock_guard<std::mutex> lock(g_tunnel_mutex);
+    std::erase_if(g_tunnels, [&](const auto& r) { return r->socket == route->socket; });
+    g_tunnels.push_back(route);
+}
+
+void UnregisterTunnel(ENetSocket socket) {
+    std::lock_guard<std::mutex> lock(g_tunnel_mutex);
+    std::erase_if(g_tunnels, [&](const auto& r) { return r->socket == socket; });
+}
+
+std::shared_ptr<detail::TunnelRoute> FindTunnel(ENetSocket socket) {
+    std::lock_guard<std::mutex> lock(g_tunnel_mutex);
+    for (const auto& r : g_tunnels) {
+        if (r->socket == socket) return r;
+    }
+    return nullptr;
+}
+
+// ENet's sends: tunnel peers go through their tunnel, relay peers through the relay, the rest to the socket.
+int SendHook(ENetSocket socket, const ENetAddress* address, const ENetBuffer* buffers, size_t buffer_count, int* result) {
+    uint16_t slot = 0;
+    if (!IsTunnelPeer(*address, &slot)) return RelaySendHook(socket, address, buffers, buffer_count, result);
+    size_t total = 0;
+    for (size_t i = 0; i < buffer_count; ++i) total += buffers[i].dataLength;
+    *result = static_cast<int>(total); // a datagram the tunnel loses is a lost datagram, not a socket error
+    const auto route = FindTunnel(socket);
+    const uint64_t key = route ? route->KeyOf(slot) : 0;
+    if (!key) return 1;
+    std::vector<uint8_t> datagram;
+    datagram.reserve(total);
+    for (size_t i = 0; i < buffer_count; ++i) {
+        const auto* data = static_cast<const uint8_t*>(buffers[i].data);
+        datagram.insert(datagram.end(), data, data + buffers[i].dataLength);
+    }
+    route->tunnel->SendTo(key, datagram.data(), datagram.size());
+    return 1;
+}
+
+int ENET_CALLBACK TransportIntercept(ENetHost* host, ENetEvent*) {
     Transport* transport = t_polling_transport;
-    return transport ? transport->HandleRelayDatagramLocked(host) : 0;
+    return transport ? transport->HandleInterceptLocked(host) : 0;
 }
 
 uint8_t PeerIdFromData(const void* data) noexcept {
@@ -338,7 +449,7 @@ bool Transport::Connect(const std::string& host_str, uint16_t port, uint32_t rel
             relay_.control_port = port;
             relay_.token = relay_join_token;
             relay_.started_ms = NowMs();
-            client->intercept = RelayIntercept;
+            client->intercept = TransportIntercept;
             RelayTickLocked(relay_.started_ms);
         }
     }
@@ -365,6 +476,7 @@ void Transport::Stop() {
             }
             enet_host_flush(h);
             ClearRoute(h->socket);
+            UnregisterTunnel(h->socket);
             enet_host_destroy(h);
             host_ = nullptr;
             had_host = true;
@@ -378,6 +490,7 @@ void Transport::Stop() {
         bound_port_.store(0);
         metrics_ = {};
         relay_ = {};
+        tunnel_.reset();
     }
 
     {
@@ -408,9 +521,9 @@ bool Transport::StartRelayHosting(const std::string& relay_host, uint16_t contro
     relay_.control_port = control_port;
     relay_.token = token;
     relay_.started_ms = NowMs();
-    ivcoop_enet_send_hook_fn = RelaySendHook;
+    ivcoop_enet_send_hook_fn = SendHook;
     SetRoute(host->socket, address.host, control_port);
-    host->intercept = RelayIntercept;
+    host->intercept = TransportIntercept;
     common::logging::LogInfo("Relay: registering session with " + FormatHost(address.host) + ":" +
                              std::to_string(control_port) + " ...");
     return true;
@@ -467,6 +580,134 @@ void Transport::RelayTickLocked(uint64_t now_ms) {
     relay_.next_register_ms = now_ms + (relay_.status == RelayStatus::Ready ? kRelayKeepaliveMs
                                         : relay_.status == RelayStatus::Unreachable ? kRelayUnreachableRetryMs
                                                                                     : kRelayRetryMs);
+}
+
+bool Transport::AttachTunnel(DatagramTunnel* tunnel) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!tunnel || !host_ || !is_host_.load()) return false;
+    auto* host = static_cast<ENetHost*>(host_);
+    auto route = std::make_shared<detail::TunnelRoute>();
+    route->tunnel = tunnel;
+    route->socket = host->socket;
+    route->port = host->address.port;
+    std::random_device rd;
+    for (auto& b : route->secret) b = static_cast<uint8_t>(rd());
+    RegisterTunnel(route);
+    tunnel_ = route;
+    ivcoop_enet_send_hook_fn = SendHook;
+    host->intercept = TransportIntercept;
+    common::logging::LogInfo("Steam: players can also join this session through Steam.");
+    return true;
+}
+
+bool Transport::ConnectThroughTunnel(DatagramTunnel* tunnel, uint64_t host_key) {
+    Stop();
+    if (!tunnel || host_key == 0) return false;
+    if (!AcquireEnet()) {
+        common::logging::LogError("ENet initialization failed (Winsock unavailable).");
+        return false;
+    }
+    // Bound to loopback only: everything this host sends goes through the tunnel.
+    ENetAddress bind{};
+    bind.host = LoopbackHost();
+    bind.port = 0;
+    ENetHost* client = enet_host_create(&bind, 1, kChannelCount, 0, 0);
+    if (!client || client->address.port == 0) {
+        common::logging::LogError("Could not create the local socket for a Steam join (" + LastSocketError() + ").");
+        if (client) enet_host_destroy(client);
+        ReleaseEnet();
+        return false;
+    }
+    client->mtu = kTunnelMtu;
+    auto route = std::make_shared<detail::TunnelRoute>();
+    route->tunnel = tunnel;
+    route->socket = client->socket;
+    route->port = client->address.port;
+    route->client = true;
+    route->keys.push_back(host_key);
+    std::random_device rd;
+    for (auto& b : route->secret) b = static_cast<uint8_t>(rd());
+    RegisterTunnel(route);
+    ivcoop_enet_send_hook_fn = SendHook;
+    client->intercept = TransportIntercept;
+
+    const ENetAddress address = TunnelPeerAddress(0);
+    ENetPeer* server_peer = enet_host_connect(client, &address, kChannelCount, 0);
+    if (!server_peer) {
+        common::logging::LogError("ENet could not start a connection through Steam.");
+        UnregisterTunnel(client->socket);
+        enet_host_destroy(client);
+        ReleaseEnet();
+        return false;
+    }
+    common::logging::LogInfo("Connecting to the host through Steam.");
+    server_peer->data = DataFromPeerId(0);
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    host_ = client;
+    peers_.fill(nullptr);
+    peer_connections_ = {};
+    peers_[0] = server_peer;
+    peer_rtt_ms_.fill(0);
+    max_peers_ = 1;
+    bound_port_.store(0);
+    is_host_.store(false);
+    connected_to_host_.store(false);
+    running_.store(true);
+    metrics_window_start_ms_ = NowMs();
+    tx_bytes_window_ = 0;
+    rx_bytes_window_ = 0;
+    metrics_ = {};
+    relay_ = {};
+    tunnel_ = route;
+    return true;
+}
+
+bool Transport::UsesTunnel() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return tunnel_ != nullptr;
+}
+
+void Transport::PumpTunnelLocked() {
+    if (!tunnel_ || !host_) return;
+    auto* host = static_cast<ENetHost*>(host_);
+    uint64_t key = 0;
+    std::vector<uint8_t> datagram;
+    std::vector<uint8_t> frame;
+    for (int i = 0; i < 256 && tunnel_->tunnel->ReceiveFrom(key, datagram); ++i) {
+        if (datagram.empty() || datagram.size() > kTunnelMaxDatagram) continue;
+        if (tunnel_->client ? key != tunnel_->KeyOf(0) : !tunnel_->tunnel->Admits(key)) continue;
+        frame.assign(kTunnelMagic, kTunnelMagic + 4);
+        frame.insert(frame.end(), tunnel_->secret.begin(), tunnel_->secret.end());
+        for (int b = 0; b < 8; ++b) frame.push_back(static_cast<uint8_t>(key >> (8 * b)));
+        frame.insert(frame.end(), datagram.begin(), datagram.end());
+        SendRaw(host->socket, LoopbackHost(), tunnel_->port, frame);
+    }
+}
+
+int Transport::HandleTunnelDatagramLocked(void* enet_host) {
+    auto* host = static_cast<ENetHost*>(enet_host);
+    const uint8_t* data = host->receivedData;
+    const size_t size = host->receivedDataLength;
+    if (!tunnel_ || host->receivedAddress.host != LoopbackHost() || host->receivedAddress.port != tunnel_->port ||
+        size <= kTunnelHeaderSize || std::memcmp(data, kTunnelMagic, 4) != 0 ||
+        std::memcmp(data + 4, tunnel_->secret.data(), kTunnelSecretSize) != 0) {
+        return -1; // not one of ours
+    }
+    uint64_t key = 0;
+    for (int b = 0; b < 8; ++b) key |= uint64_t(data[4 + kTunnelSecretSize + b]) << (8 * b);
+    const uint16_t slot = tunnel_->SlotOf(key, !tunnel_->client);
+    if (slot == detail::TunnelRoute::kNone) return 1;
+    host->receivedAddress = TunnelPeerAddress(slot);
+    host->receivedData = const_cast<uint8_t*>(data + kTunnelHeaderSize);
+    host->receivedDataLength = size - kTunnelHeaderSize;
+    return 0;
+}
+
+int Transport::HandleInterceptLocked(void* enet_host) {
+    const int tunnel = HandleTunnelDatagramLocked(enet_host);
+    if (tunnel >= 0) return tunnel;
+    return HandleRelayDatagramLocked(enet_host);
 }
 
 int Transport::HandleRelayDatagramLocked(void* enet_host) {
@@ -564,6 +805,7 @@ void Transport::Poll(uint32_t timeout_ms) {
             explicit PollingScope(Transport* t) { t_polling_transport = t; }
             ~PollingScope() { t_polling_transport = nullptr; }
         } polling_scope(this);
+        PumpTunnelLocked();
 
         ENetEvent event{};
         uint32_t wait_ms = timeout_ms;

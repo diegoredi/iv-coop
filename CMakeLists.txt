@@ -83,7 +83,7 @@ add_library(ivcoop_net STATIC
     src/net/transport.cpp
     src/net/lan_discovery.cpp
     src/net/snapshot_buffer.cpp
-    src/net/steam/steam_probe.cpp
+    src/net/steam/steam_session.cpp
 )
 target_include_directories(ivcoop_net PUBLIC src)
 target_link_libraries(ivcoop_net PUBLIC ivcoop_common ivcoop_enet)
