@@ -16,7 +16,13 @@
 ---
 
 ## Último passo
-**2026-12-21 — Claude (Claude Code) — correções do teste no jogo (rev. 42): convidado dirigindo, roda travada, mira no carro, NPCs/polícia — NÃO PUBLICADO**
+**2026-12-21 — Claude (Claude Code) — rev. 43 publicada: correções do teste no jogo da rev. 42 (convidado dirigindo, roda travada, mira no carro, NPCs/polícia)**
+- **Publicada rev. 43** (`0.1.42-phase3-beta`, protocolo 5, compatível com 38–42) a pedido do usuário ("Publicar rev. 43"):
+  - **GitHub:** release `v0.1.42-rev43` (`--latest`), `.asi` sem relay (SHA `ab012a7e…`, sem IP, conferido), launcher 2.0 público reaproveitado da rev. 42 (revisão 2), `latest.json` canal v2. Commits enviados ao `main`.
+  - **Proxmox:** `beta/` (canal antigo, `.asi` com relay, SHA `a46fe83e…`) e espelho `beta/v2/`. **Verificados pela URL pública** (assinatura + SHA do `.asi` e do zip) com o código do launcher, nos três feeds. O roteador já encaminha para o endereço novo do CT103.
+  - **Caddy do CT103 alterado:** o espelho `beta/v2/` da rev. 42 dava 404 (o `ivcoop-feed.caddy` só liberava `latest.json` e `ivcoop-*.asi` na raiz de `beta/`). Liberados `/v2/latest.json`, `/v2/ivcoop-*.asi` e `/v2/ivcoop-launcher-*.zip` (cópia anterior em `/etc/ivcoop-updates/ivcoop-feed.caddy.before-v2-mirror`). O zip privado `beta/ivcoop-launcher-2.0.zip` continua bloqueado de propósito (vai pelo dono).
+  - Artefatos: `dist/github/release-43/`, `dist/proxmox/beta-revision-43/`, espelho local em `dist/proxmox/feed/` (e `feed/v2/`).
+  - **Cache do CMake** ficou com o relay (build do canal antigo). Para a build pública, reconfigure com `-DIVCOOP_DEFAULT_RELAY=`.
 - **Relato do usuário (teste host + 1 convidado, rev. 42):** (1) no carro, não se vê o parceiro mirando; (2) o carro fica com barulho de roda travada/derrapando; (3) NPCs e polícia não batem com o host; (4) o convidado não consegue dirigir carro do tráfego: o jogo não deixa entrar e o carro some para o host.
 - **Evidência:** só o `ivcoop.log` do host (este PC). Relay funcionou (o roteador já encaminha para o CT103). Linhas `Traffic vehicle entry rejected: world id N could not be matched` repetidas; `tracking … 24 vehicles` o tempo todo (teto cheio); `Native 0x1D0B131A faulted` (`IS_VEH_WINDOW_INTACT`).
 - **Causas e correções:**
@@ -26,7 +32,7 @@
   4. **NPCs/polícia:** o host achava entidades por buscas aleatórias e parava em 24 carros/40 peds, sem trocar os distantes pelos próximos. Agora lista os pools do motor (`rage::ListPoolHandles`, layout do `CPool` em `signatures/ce_1_2_0_59.hpp`, conferido em tempo de execução contra `CPool::GetAt` com um handle conhecido; falha → volta às buscas antigas), a cada 400 ms, e mantém os mais próximos dos jogadores (polícia e sirene primeiro, ocupantes junto com o carro, histerese de 15 m). Tetos 32 carros/48 peds; cada convidado continua recebendo os 64 mais próximos (protocolo 5 inalterado).
   5. **`IS_VEH_WINDOW_INTACT`:** não é chamada em motos/barcos/helicópteros.
 - **210 nativas** (+ `IS_THIS_MODEL_A_BIKE` 0x57F46B33, `TASK_CAR_MISSION_COORS_TARGET` 0x36D51DDF, conferidas no catálogo SC-CL `natives32.h`).
-- **Verificado:** build Win32 sem avisos, CTest 100% (teste novo: reivindicação durante a entrada chega ao host e ao observador, sem `Exited`), 42 pytest, FSD 0. **Não publicado** (aguardando o usuário) e **nada testado no jogo**.
+- **Verificado:** build Win32 sem avisos, CTest 100% (teste novo: reivindicação durante a entrada chega ao host e ao observador, sem `Exited`), 42 pytest, FSD 0. **Nada testado no jogo.**
 - **Não confirmado (testar no jogo):** layout do `CPool` (o log deve mostrar `Engine pool listing ready`; se mostrar `disabled`, voltou às buscas); se a taxa 0 do `TASK_DRIVE_BY` realmente impede o tiro da réplica (se sair bala, ela dá dano em dobro); se a tarefa de dirigir acaba com o chiado sem fazer a réplica tremer.
 
 ### Passo anterior — rev. 42 (Claude, 2026-12-20)
@@ -265,7 +271,7 @@
 - **Endereços reais (IP público, Proxmox, CT103, roteador):** só no arquivo local `.cache/ivcoop-publisher/servers.local.md` (fora do git). Os documentos usam os marcadores `<IP_PUBLICO>`, `<IP_PROXMOX>`, `<IP_CT103>` e `<GATEWAY_LAN>`.
 - **Launcher 2.0 / GitHub Releases (desde a rev. 42):** canal principal no GitHub, espelho em `beta/v2/`, canal antigo em `beta/` para o launcher 1.x. Ver `docs/AUTOUPDATE.md`.
 - **Feed de atualização (launcher):** container **CT103 `ivcoop-updates`** no Proxmox `<IP_PROXMOX>` (SSH com chave), arquivos em `/srv/ivcoop-updates/beta/`. URL pública: `https://<IP_PUBLICO>:18443/ivcoop/beta/latest.json` (CA interna do Caddy). Chave de assinatura: `.cache/ivcoop-publisher/signing/release-private.pem`. Revisões assinadas ficam em `dist/proxmox/beta-revision-N/`. Passo a passo em `docs/AUTOUPDATE.md` e na seção "Publicar uma revisão" abaixo.
-- **Revisão publicada e verificada atualmente:** **42** (`0.1.41-phase3-beta`), **protocolo 5**, em dois canais: GitHub `v0.1.41-rev42` (`.asi` sem relay, SHA `a6c6a752…a808`) + espelho `beta/v2/`, e canal antigo `beta/` (`.asi` com relay, SHA `f96413ff…dbcb1`). Artefatos em `dist/github/release-42/` e `dist/proxmox/beta-revision-42/`; launcher 2.0 privado em `dist/proxmox/ivcoop-launcher-2.0.zip` e espelho em `dist/proxmox/feed/`.
+- **Revisão publicada e verificada atualmente:** **43** (`0.1.42-phase3-beta`), **protocolo 5**, em dois canais: GitHub `v0.1.42-rev43` (`.asi` sem relay, SHA `ab012a7e…f68a`) + espelho `beta/v2/`, e canal antigo `beta/` (`.asi` com relay, SHA `a46fe83e…bea3`), todos verificados pela URL pública. Artefatos em `dist/github/release-43/` e `dist/proxmox/beta-revision-43/`; launcher 2.0 privado em `dist/proxmox/ivcoop-launcher-2.0.zip` e espelho em `dist/proxmox/feed/`.
 - **`src/game/rage_game_bridge.cpp` foi reconstruído na rev. 40** depois de ser zerado (ver "Último passo"): parte das funções foi reescrita e precisa de teste geral no jogo.
 - **Mudanças da rev. 34:** desfazer completo de cheats (armas, carro gerado, clima); cover do parceiro.
 - **Mudanças da rev. 33:** experimento local (tecla = no F9) com parceiros como player peds via `CREATE_PLAYER`.
@@ -299,7 +305,7 @@
 ## Testes pendentes no jogo (em aberto)
 > Decisão do usuário (2026-12-20): seguir o desenvolvimento e deixar estes testes para depois. Ao testar, marque `[x]`, anote o resultado e guarde o `ivcoop.log` **dos dois PCs** (host e convidado). Todos usam a revisão publicada mais recente (protocolo 5 desde a rev. 38: todos na mesma revisão).
 
-**Correções de 2026-12-21 (próxima revisão)** (prioridade; guardar o `ivcoop.log` dos dois PCs)
+**Rev. 43: correções de 2026-12-21** (prioridade; guardar o `ivcoop.log` dos dois PCs)
 - [ ] Log do host: `Engine pool listing ready` (e não `Engine pool listing disabled`); `tracking N peds and M vehicles` com N/M variando, não preso no teto.
 - [ ] Convidado entra como motorista num carro do tráfego (andando e parado): log `Claiming traffic car` no convidado e `Traffic vehicle handed to player 2` no host; ele dirige e o host vê o carro andando. Se recusar, anotar a linha `Hand-over of traffic car … refused: <motivo>`.
 - [ ] Carro do parceiro e tráfego espelhado sem chiado de roda travada nem fumaça; sem tremer nas curvas.
@@ -418,7 +424,7 @@
 6. Seguir o roadmap do `MASTER_PROMPT.md` e do `docs/FEATURE_PARITY_MATRIX.md`.
 
 ## Pendências conhecidas
-- **CT103 em DHCP (2026-12-20, confirmado 2026-12-21):** mudou de endereço e o encaminhamento de portas do roteador ficou apontando para o antigo; feed e relay fora do ar. O endereço antigo já foi pego por outro aparelho, então **não** fixe o CT103 nele: aponte os encaminhamentos para o endereço novo e reserve-o no roteador (ver "Último passo").
+- **CT103 em DHCP (resolvido no roteador em 2026-12-21; feeds e relay funcionam pela URL pública):** mudou de endereço e o encaminhamento de portas do roteador ficou apontando para o antigo; feed e relay fora do ar. O endereço antigo já foi pego por outro aparelho, então **não** fixe o CT103 nele: aponte os encaminhamentos para o endereço novo e reserve-o no roteador (ver "Último passo").
 - **Crash do host ao entrar um parceiro (rev. 25):** provavelmente resolvido (a guarda SEH da rev. 26 e a troca da nativa `0x6C321179` na rev. 27). Neste PC, como convidado, as entradas das revs. 29 e 30 seguiram normalmente; falta confirmar pelo log do lado do host.
 - **Queda da sessão na rev. 30 (2026-12-20 01:03):** o convidado registrou `Lost connection to host` cerca de 3,5 min após entrar. Precisa do `ivcoop.log` do host.
 - **Validação no motor RAGE:** o restauro das armas depende da transição de morte e controle da campanha. A fluidez no carro ainda precisa ser conferida com um passageiro em conexão real.
@@ -440,6 +446,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-21 — Claude — Publicada **rev. 43** (`0.1.42-phase3-beta`): GitHub `v0.1.42-rev43` + Proxmox `beta/` e `beta/v2/`, os três verificados pela URL pública; Caddy do CT103 passou a servir o espelho `v2/` (antes 404) — `dist/github/release-43/`, `dist/proxmox/beta-revision-43/`, `dist/proxmox/feed/`, `/etc/ivcoop-updates/ivcoop-feed.caddy` (CT103).
 - 2026-12-21 — Claude — Correções do teste da rev. 42: convidado reivindica o carro do tráfego ao começar a entrar (não depois de sentado); motorista das réplicas com tarefa de dirigir (fim da roda travada); drive-by visível (arma com munição, taxa de tiro 0; mira no carro conta como drive-by); espelho do mundo pelos pools do motor, mais próximos primeiro e polícia com prioridade; `IS_VEH_WINDOW_INTACT` fora de motos — build sem avisos/CTest/42 pytest/FSD; **não publicado, não testado no jogo** — `src/game/rage_game_bridge.*`, `src/game/rage_runtime.*`, `src/game/game_bridge.hpp`, `src/game/signatures/*`, `src/client/coop_runtime.cpp`, `tests/cpp/main_tests.cpp`.
 - 2026-12-21 — Claude — Diagnóstico do erro de atualização no launcher: feed e relay ok dentro da LAN (200), mas o roteador encaminha para o endereço antigo do CT103, que agora pertence a outro aparelho; correção depende de mudar os encaminhamentos/reserva DHCP no roteador — nada alterado — `HANDOFF.md`.
 - 2026-12-20 — Claude — Launcher 2.0 (vários feeds, relay pela config local, auto-atualização pelo manifesto), `.asi` lê o relay do launcher e avisa o launcher antigo, manifesto com `channel`/`launcher`; publicada **rev. 42** no GitHub (sem IP, verificado) e no Proxmox (canal antigo + espelho v2 + zip privado; não verificado: CT103 inacessível por troca de IP via DHCP) — build sem avisos/CTest/42 pytest/FSD — `src/client/dllmain.cpp`, `src/ui/session_menu.*`, `src/installer/ivcoop_update.py`, `src/installer/ivcoop_launcher.py`, `src/installer/ivcoop_selfupdate.py`, `src/installer/ivcoop_desktop.py`, `tools/publish_update.py`, `tools/build_launcher.py`, `tests/test_launcher.py`, `data/locales/*`, `docs/AUTOUPDATE.md`.
