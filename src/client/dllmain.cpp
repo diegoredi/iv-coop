@@ -5,6 +5,7 @@
 
 #include "client/coop_runtime.hpp"
 #include "common/logging/crash_log.hpp"
+#include "common/logging/fault_info.hpp"
 #include "common/logging/log.hpp"
 #include "common/logging/timeline.hpp"
 #include "game/rage_game_bridge.hpp"
@@ -129,7 +130,7 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
     ++t_crash_filter_depth;
     if (!g_crash_written.exchange(true) && info && info->ExceptionRecord) {
         const auto* record = info->ExceptionRecord;
-        char reason[512]{};
+        char reason[1536]{};
         HMODULE module = nullptr;
         wchar_t module_path[MAX_PATH]{};
         uintptr_t offset = 0;
@@ -142,6 +143,11 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* info) {
         std::snprintf(reason, sizeof(reason), "exception 0x%08lX at %p (%s+0x%IX)",
                       static_cast<unsigned long>(record->ExceptionCode), record->ExceptionAddress,
                       module_name.empty() ? "?" : module_name.c_str(), offset);
+        const auto image = game::rage::MainImage();
+        const size_t length = std::strlen(reason);
+        std::snprintf(reason + length, sizeof(reason) - length, " | ");
+        common::logging::DescribeFault(info, image.base, image.code, image.code_size, reason + length + 3,
+                                       sizeof(reason) - length - 3);
 
         common::logging::CrashContext context;
         context.game_version = game::rage::ExecutableVersion();

@@ -5,6 +5,7 @@
 #include "game/signatures/ce_1_2_0_59.hpp"
 #include "net/steam/steam_session.hpp"
 #include "client/coop_runtime.hpp"
+#include "common/logging/fault_info.hpp"
 #include "common/logging/log.hpp"
 #include "common/protocol/invite_code.hpp"
 #include "common/protocol/messages.hpp"
@@ -2018,6 +2019,39 @@ void TestWorldDamageAndCheats() {
     CHECK(client_bridge->passenger_entry_calls == 1);
 }
 
+char g_test_fault[1024]{};
+
+int NoteTestFault(const EXCEPTION_POINTERS* info) {
+    const auto* image = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+        image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+    const auto* text = IMAGE_FIRST_SECTION(nt);
+    ivcoop::common::logging::DescribeFault(info, image, image + text->VirtualAddress, text->Misc.VirtualSize,
+                                           g_test_fault, sizeof(g_test_fault));
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+__declspec(noinline) int ReadThrough(const volatile int* address) { return *address + 1; }
+
+bool FaultCaught() {
+    __try {
+        return ReadThrough(reinterpret_cast<const int*>(0x24)) == 12345;
+    } __except (NoteTestFault(GetExceptionInformation())) {
+        return true;
+    }
+}
+
+void TestFaultInfo() {
+    CHECK(FaultCaught());
+    const std::string text = g_test_fault;
+    CHECK(text.starts_with("at +00"));
+    CHECK(text.find("outside") == std::string::npos);
+    CHECK(text.find("reading 00000024") != std::string::npos);
+    const auto callers = text.find("callers: ");
+    CHECK(callers != std::string::npos);
+    CHECK(text.size() > callers + 9 + 9 * 3); // several callers up to main
+}
+
 void TestTimeline() {
     namespace timeline = ivcoop::game::timeline;
     namespace logging = ivcoop::common::logging;
@@ -2181,6 +2215,7 @@ void TestPlayerSignaturesAgainstExe() {
         CHECK(resolved->remove_player == rebased(0x93EB70));
         CHECK(resolved->setup_intelligence == rebased(0x9F19C0));
         CHECK(resolved->place_player == rebased(0x93E380));
+        CHECK(resolved->create_group == rebased(0xA2D490));
         CHECK(resolved->assign_task == rebased(0xB81480));
         CHECK(resolved->task_source_offset == 0xA80);
         CHECK(resolved->default_task_slot == 0x1C);
@@ -3012,6 +3047,7 @@ int main(int argc, char** argv) {
     TestRemoteClock();
     TestVehicleBlend();
     TestReplicaStuck();
+    TestFaultInfo();
     TestPadStream();
     TestTimeline();
 #ifdef _WIN32

@@ -416,6 +416,7 @@ bool RageGameBridge::Refresh() {
     if (previous_ped && ((!new_ped && !IsRespawning()) || active != previous_episode)) {
         SetSharedVehicleCinematic(0);
         if (test_player_.handle) EndTestPlayer("the world changed");
+        if (test_player_.remove_ms) DeleteTestPlayer(); // the game's clock may restart: no waiting
         // Handles from the previous world are no longer owned by this bridge.
         remote_peds_ = {};
         remote_seats_ = {};
@@ -811,6 +812,7 @@ void RageGameBridge::ShowRemoteShot(RemotePed& ped, const Vec3& from, float head
 namespace {
 constexpr int kTestPlayerSlot = 1;
 constexpr uint32_t kTestPlayerLifetimeMs = 120000;
+constexpr uint32_t kTestPlayerRemoveDelayMs = 500;
 // The game keeps the ground solid only around the local player: at ~268 m the test player fell through it.
 constexpr float kTestPlayerMaxDistance = 150.0f;
 } // namespace
@@ -820,6 +822,7 @@ bool RageGameBridge::SetTestPlayer(bool enabled) {
         if (test_player_.handle) EndTestPlayer("switched off");
         return true;
     }
+    if (test_player_.remove_ms) DeleteTestPlayer(); // pressed again before the old one was gone
     if (test_player_.handle) return true;
     if (!local_ped_ || local_car_ || IsRespawning()) {
         common::logging::LogWarn("Test player: needs the local player on foot.");
@@ -858,11 +861,22 @@ bool RageGameBridge::SetTestPlayer(bool enabled) {
 void RageGameBridge::EndTestPlayer(const char* why) {
     common::logging::LogInfo(std::string("Test player: removed (") + why + "); " +
                              std::to_string(player_peds::InputCalls(kTestPlayerSlot)) + " input frames played.");
+    // Hidden now, deleted a moment later: the game may still be drawing him (deleting him at once after the
+    // fault in the rev. 55 test crashed the drawing code).
+    if (PedExists(test_player_.handle)) Invoke<void>(native::SET_CHAR_VISIBLE, test_player_.handle, false);
+    player_peds::ClearPad(kTestPlayerSlot);
+    test_player_.leaving = test_player_.handle;
+    test_player_.handle = 0;
+    test_player_.remove_ms = std::max<uint32_t>(1, game_time_ms_ + kTestPlayerRemoveDelayMs);
+}
+
+void RageGameBridge::DeleteTestPlayer() {
     player_peds::Remove(kTestPlayerSlot);
     test_player_ = {};
 }
 
 void RageGameBridge::TickTestPlayer(uint32_t now) {
+    if (test_player_.remove_ms && now >= test_player_.remove_ms) DeleteTestPlayer();
     if (!test_player_.handle) return;
     if (player_peds::Broken()) return EndTestPlayer("engine fault, see above");
     if (!player_peds::Exists(kTestPlayerSlot) || !PedExists(test_player_.handle)) return EndTestPlayer("gone from the game");
@@ -1808,7 +1822,7 @@ bool RageGameBridge::IsPlayerOwnedCar(int32_t car) const {
 
 bool RageGameBridge::IsPlayerPed(int32_t ped) const {
     if (ped == local_ped_) return true;
-    if (ped && ped == test_player_.handle) return true;
+    if (ped && (ped == test_player_.handle || ped == test_player_.leaving)) return true;
     return std::ranges::any_of(remote_peds_, [ped](const auto& remote) { return remote.handle == ped; });
 }
 
@@ -3072,6 +3086,7 @@ void RageGameBridge::RestartGameClock(uint32_t now) {
     female_pain_ = false;
     game_time_ms_ = now;
     if (test_player_.handle) EndTestPlayer("a game was loaded");
+    if (test_player_.remove_ms) DeleteTestPlayer();
     RefreshInvincibility();
 }
 

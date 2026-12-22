@@ -214,11 +214,14 @@ private:
         int32_t handle = 0;
         uint32_t until_ms = 0;
         uint32_t next_report_ms = 0;
+        int32_t leaving = 0;    // the hidden ped until it is deleted
+        uint32_t remove_ms = 0; // != 0: ended and hidden, waiting to be deleted
         DelayedPadStream controls{1000};
     };
     TestPlayer test_player_;
     void TickTestPlayer(uint32_t now);
     void EndTestPlayer(const char* why);
+    void DeleteTestPlayer();
 
     // Second-by-second timeline: what was seen in every frame of the current second.
     struct PedSecond {

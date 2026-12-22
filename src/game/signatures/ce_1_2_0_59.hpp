@@ -85,6 +85,9 @@ struct PlayerAddresses {
     size_t intelligence_offset = 0;
     size_t task_manager_offset = 0;  // within the intelligence
     uintptr_t assign_task = 0;       // void __thiscall TaskManager::(task, int priority, bool)
+    // void __thiscall CPlayerPed::(): makes the player's own group (leader), which entering a car consults
+    // without checking. The game skips it for peds created as network clones.
+    uintptr_t create_group = 0;
     void** players = nullptr;        // CPlayerInfo* players[kMaxGamePlayers]
     int32_t* local_index = nullptr;  // index of the local player in `players`, -1 = none
     size_t info_ped_offset = 0;      // CPlayerInfo -> CPlayerPed*

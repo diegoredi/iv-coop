@@ -23,6 +23,8 @@ bool Exists(int slot);
 
 // Controls for the slot's next ProcessInput calls (kept until replaced).
 void SetPad(int slot, const PadFrame& frame);
+// No controls: the slot stops processing input (it stands still) until the next SetPad.
+void ClearPad(int slot);
 // The local player's controls this frame.
 bool ReadLocalPad(PadFrame& out);
 

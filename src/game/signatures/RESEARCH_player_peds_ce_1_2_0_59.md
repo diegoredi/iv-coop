@@ -92,3 +92,12 @@ the handlers above were found.
   always builds the task class with vtable `0xE9EE14`, whose code region reads the player's pad.
 - Step 3 (health) is left out: the created ped already had 200.
 - The test player is removed beyond 150 m from the local player.
+
+### Rev. 55 test result
+
+- With the default task the test player walked, ran and jumped from its delayed controls. Climbing was not seen
+  (it was not facing the same walls); melee was not tried.
+- It faulted around the first frame of ENTER near a car (contained), and the game crashed at `0xAB6DCC` right after
+  the ped was deleted (component drawing, object at `ped+0xE98`).
+- `Create` now also calls `0xA2D490` (player group). The enter-vehicle task reads the group unchecked through
+  `FindPlayerPed` (`0xD8C091`), but this is not proven to be the fault. `fault_info.hpp` logs the exact place next time.

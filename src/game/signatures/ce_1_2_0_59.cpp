@@ -276,6 +276,9 @@ constexpr std::string_view kDefaultTask =
     "8B 8B ? ? ? ? 8B B3 ? ? ? ? 8B 01 83 C4 10 FF 50 ? 6A 00 6A 04 50 8D 4E ? E8";
 // AssignTask: sub esp,18h; push ebx; push ebp; mov ebp,[esp+28h]; push esi; mov esi,[esp+28h]; push edi; mov edi,ecx.
 constexpr std::string_view kAssignTask = "83 EC 18 53 55 8B 6C 24 28 56 8B 74 24 28 57 8B F9";
+// CPlayerPed::CreateGroup: esi=this; eax=[esi+info]; ecx = eax ? eax+70h : 0; cmp [ecx+group],0; jl.
+constexpr std::string_view kCreateGroup =
+    "56 8B F1 8B 86 ? ? ? ? 85 C0 74 05 8D 48 70 EB 02 33 C9 83 B9 ? ? ? ? 00 7C";
 // FindPlayerPed: mov eax,[local]; cmp eax,-1; je; mov eax,[players+eax*4]; test; je; mov eax,[eax+ped]; ret.
 constexpr std::string_view kFindPlayerPed = "A1 ? ? ? ? 83 F8 FF 74 ? 8B 04 85 ? ? ? ? 85 C0 74 ? 8B 80 ? ? ? ? C3";
 // CreatePlayer: frame; mov esi,[ebp+0Ch] (index); cmp [players+esi*4],0; je; push esi; call RemovePlayer.
@@ -342,6 +345,11 @@ std::optional<PlayerAddresses> ResolvePlayerAddresses(
         !MatchesAt(out.find_player_ped, kFindPlayerPed, 28) || !MatchesAt(out.create_player, kCreatePlayer, 26)) {
         return std::nullopt;
     }
+    const auto group = ScanPattern(code, code_size, kCreateGroup);
+    if (!group || ScanPattern(reinterpret_cast<const uint8_t*>(*group + 1), text + code_size - *group - 1, kCreateGroup)) {
+        return std::nullopt; // must be the only match
+    }
+    out.create_group = *group;
     out.local_index = ReadOperand<int32_t*>(out.find_player_ped + 1);
     out.players = ReadOperand<void**>(out.find_player_ped + 13);
     out.info_ped_offset = ReadOperand<uint32_t>(out.find_player_ped + 23);

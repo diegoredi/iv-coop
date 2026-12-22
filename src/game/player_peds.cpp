@@ -1,5 +1,6 @@
 #include "game/player_peds.hpp"
 
+#include "common/logging/fault_info.hpp"
 #include "common/logging/log.hpp"
 #include "game/rage_runtime.hpp"
 #include "game/signatures/ce_1_2_0_59.hpp"
@@ -25,6 +26,7 @@ using PlacePlayerFn = bool(__cdecl*)(void*, const float*);
 using SetupIntelligenceFn = void(__fastcall*)(void*, void*, uint32_t);
 using DefaultTaskFn = void*(__fastcall*)(void*, void*);
 using AssignTaskFn = void(__fastcall*)(void*, void*, void*, int, int);
+using CreateGroupFn = void(__fastcall*)(void*, void*);
 using ProcessInputFn = void(__fastcall*)(void*, void*);
 
 sig::PlayerAddresses g_addr;
@@ -43,6 +45,15 @@ struct Slot {
 };
 std::array<Slot, sig::kMaxGamePlayers> g_slots{};
 uint8_t g_saved_pad[0x4000];
+rage::GameImage g_image;
+char g_fault_text[1024]{};
+
+// Exception filter of every guarded call: notes where it happened before the stack unwinds.
+int NoteFault(const EXCEPTION_POINTERS* info, DWORD* fault) noexcept {
+    *fault = info->ExceptionRecord->ExceptionCode;
+    common::logging::DescribeFault(info, g_image.base, g_image.code, g_image.code_size, g_fault_text, sizeof(g_fault_text));
+    return EXCEPTION_EXECUTE_HANDLER;
+}
 
 void Fail(const char* what, DWORD code) {
     char text[200]{};
@@ -51,6 +62,7 @@ void Fail(const char* what, DWORD code) {
     g_error = text;
     g_state = -1;
     common::logging::LogError(text);
+    common::logging::LogError(std::string("Player peds: fault ") + g_fault_text);
 }
 
 // ---- Engine calls, SEH-guarded (no C++ objects in these functions) ---------------------------
@@ -58,7 +70,7 @@ void Fail(const char* what, DWORD code) {
 void* FindPlayerPedGuarded(uintptr_t find, DWORD* fault) noexcept {
     __try {
         return reinterpret_cast<FindPlayerPedFn>(find)();
-    } __except (*fault = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+    } __except (NoteFault(GetExceptionInformation(), fault)) {
         return nullptr;
     }
 }
@@ -76,8 +88,10 @@ void* CreateGuarded(const sig::PlayerAddresses* a, int slot, const float* positi
         reinterpret_cast<PlacePlayerFn>(a->place_player)(ped, position);
         // Both "network clone" bytes set make ProcessInput ignore the pad; clear the first, as for the local player.
         static_cast<uint8_t*>(ped)[clone_flags] = 0;
-        // Last step of the game's own CREATE_PLAYER: the default (on foot) task. Without it the ped reads its
-        // controls but nothing turns them into movement (seen in the rev. 54 test).
+        // The player's own group, which the game skips for clones. Then the last step of its CREATE_PLAYER: the
+        // default (on foot) task. Without it the ped reads its controls but nothing turns them into movement
+        // (seen in the rev. 54 test).
+        reinterpret_cast<CreateGroupFn>(a->create_group)(ped, nullptr);
         auto* const bytes = static_cast<uint8_t*>(ped);
         void* const source = *reinterpret_cast<void**>(bytes + a->task_source_offset);
         const auto* const vtable = *static_cast<const uint8_t* const*>(source);
@@ -88,7 +102,7 @@ void* CreateGuarded(const sig::PlayerAddresses* a, int slot, const float* positi
             reinterpret_cast<AssignTaskFn>(a->assign_task)(intelligence + a->task_manager_offset, nullptr, task, 4, 0);
         }
         return ped;
-    } __except (*fault = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+    } __except (NoteFault(GetExceptionInformation(), fault)) {
         return nullptr;
     }
 }
@@ -97,7 +111,7 @@ bool RemoveGuarded(uintptr_t remove, int slot, DWORD* fault) noexcept {
     __try {
         reinterpret_cast<RemovePlayerFn>(remove)(slot);
         return true;
-    } __except (*fault = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+    } __except (NoteFault(GetExceptionInformation(), fault)) {
         return false;
     }
 }
@@ -129,7 +143,7 @@ bool SwitchAndProcessGuarded(uintptr_t process_input, void* ped, uint8_t* pad, s
         if (swapped) players[local] = local_info;
         std::memcpy(pad, saved, pad_size);
         return true;
-    } __except (*fault = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+    } __except (NoteFault(GetExceptionInformation(), fault)) {
         if (swapped) players[local] = local_info;
         if (pad_saved) std::memcpy(pad, saved, pad_size);
         return false;
@@ -178,6 +192,7 @@ bool InstallHook() {
 bool Available() {
     if (g_state != 0) return g_state > 0;
     const auto image = rage::MainImage();
+    g_image = image;
     const auto create = rage::NativeHandlerAddress(native::CREATE_PLAYER);
     const auto sticks = rage::NativeHandlerAddress(native::GET_POSITION_OF_ANALOGUE_STICKS);
     if (!image.code || !create || !sticks) return false; // not on the script thread yet: try again later
@@ -280,6 +295,10 @@ void SetPad(int slot, const PadFrame& frame) {
     g_slots[slot].current = frame;
     if (!g_slots[slot].has_pad) g_slots[slot].previous = frame;
     g_slots[slot].has_pad = true;
+}
+
+void ClearPad(int slot) {
+    if (slot >= 1 && slot < sig::kMaxGamePlayers) g_slots[slot].has_pad = false;
 }
 
 bool ReadLocalPad(PadFrame& out) {
