@@ -16,14 +16,15 @@
 ---
 
 ## Último passo
-**2026-12-22 — Claude (Claude Code) — feedback da rev. 56: "funcionou normal", mas o jogador de teste SUMIU num local interno (prédio). Correção pronta, NÃO publicada e NÃO testada no jogo**
+**2026-12-22 — Claude (Claude Code) — feedback da rev. 56: "funcionou normal", mas o jogador de teste SUMIU num local interno (prédio). Correção publicada na rev. 57 (`0.1.56-phase3-beta`), NÃO testada no jogo**
+- **Publicado e verificado (assinatura + SHA pelas URLs públicas), a pedido do usuário:** GitHub `v0.1.56-rev57` (latest; asi `6b9770db…`, sem IP), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`9a1e5448…`, com relay). Launcher sem mudança (2.1, revisão 3, `ec53489c…`). Arquivos em `dist/github/release-57/` e `dist/proxmox/beta-revision-57/`; notas em `.cache/rev57/notes.md`. Cache do CMake ficou com o relay.
 - **Feedback do usuário:** funcionou normal; sumiu ao entrar em um prédio; o usuário caiu de um lugar alto; os socos eram dele, testando num pedestre.
 - **Causa provável, não provada:** o jogo só desenha um personagem dentro de um prédio pelo cômodo em que ele está marcado, e o mod nunca marcava o jogador de teste. O log da rev. 56 não gravava o cômodo. Outra explicação possível: o fim dos 2 minutos (09:11:37) ou o limite de 150 m (09:09:14), que também o removem.
 - **Mudança (`rage_game_bridge.cpp`):** ao criar, copia o cômodo do jogador local, se estiverem no mesmo interior; depois, se ficar 300 ms no mesmo interior sem cômodo, é posto no cômodo do jogador local (`SET_ROOM_FOR_CHAR_BY_KEY`). Só cobre o caso em que os dois estão no mesmo interior.
 - **Log:** `ivcoop-timeline.log` ganhou a linha `place:` (dentro/fora, cômodo, visível, na tela) para cada personagem; `ivcoop.log` registra cada troca de cômodo do jogador de teste.
 - **Verificado:** build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
 - **A conferir:** as réplicas dos parceiros também nunca recebem cômodo; podem ter o mesmo defeito.
-- **Próximo:** publicar a rev. 57 (se o usuário pedir), testar num prédio e seguir para a etapa B.
+- **Próximo:** o usuário testa a rev. 57 num prédio; a IA lê as linhas `place:` da timeline e as trocas de cômodo no `ivcoop.log`; depois, etapa B.
 
 ### Passo anterior — leitura do teste da rev. 56 (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — teste da rev. 56 lido: sem crash; o jogador de teste ESCALA, BRIGA, ENTRA em carro, SAI e DIRIGE**
@@ -545,6 +546,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — **Rev. 57 (`0.1.56-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.56-rev57` (asi `6b9770db…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`9a1e5448…`); launcher sem mudança. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
 - 2026-12-22 — Claude — Jogador de teste some em interiores: passa a receber o cômodo do jogador local; cômodo e visibilidade no log. Não publicado, não testado no jogo. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
 - 2026-12-22 — Claude — **Teste da rev. 56 lido:** sem crash; jogador de teste escala, briga, entra/sai de carro e dirige. Nenhum código alterado. Aguardando o feedback do usuário.
 - 2026-12-22 — Claude — **Rev. 56 (`0.1.55-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.55-rev56` (asi `d9b8d687…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`8d76a404…`); launcher sem mudança. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
