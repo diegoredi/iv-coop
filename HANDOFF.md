@@ -16,6 +16,13 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — teste da rev. 56 lido: sem crash; o jogador de teste ESCALA, BRIGA, ENTRA em carro, SAI e DIRIGE**
+- **Teste (09:06–09:11, sozinho, duas criações):** nenhuma falha no `ivcoop.log`. Escalou às 09:09:50, 09:10:07, :11 e :13; caiu, virou ragdoll e levantou (09:10:15–17); entrou em carro às 09:10:38 e saiu às :44; brigou de 09:10:53 a 09:11:17; entrou às 09:11:32 no carro que o usuário acabara de deixar e o moveu até o fim dos 2 minutos.
+- **Visto no log, ainda sem causa provada:** ele se afasta do caminho do usuário (as teclas são as mesmas, mas a posição e os obstáculos são outros); às 09:10:23–26 começou a tirar alguém do carro e desistiu (coincide com a tecla de andar repetida); às 09:11:18–21 recebeu ENTER perto do carro e não entrou; perdeu vida na briga (183 → 164) sem o log dizer quem bateu.
+- O grupo do jogador era suspeita para o crash da rev. 55; o crash não voltou, mas isso não prova a causa sozinho.
+- **Próximo:** ouvir o feedback do usuário sobre a lista enviada; depois, etapa B: um jogador real por parceiro, controles pela rede com correção de posição e a direção da câmera do parceiro.
+
+### Passo anterior — rev. 56 (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — teste da rev. 55: o jogador de teste ANDA, CORRE e PULA; o jogo fechou quando ele foi entrar num carro. Correções publicadas na rev. 56 (`0.1.55-phase3-beta`), NÃO testadas no jogo**
 - **Publicado e verificado (assinatura + SHA pelas URLs públicas), a pedido do usuário:** GitHub `v0.1.55-rev56` (latest; asi `d9b8d687…`, sem IP), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`8d76a404…`, com relay). Launcher sem mudança (2.1, revisão 3, `ec53489c…`). Arquivos em `dist/github/release-56/` e `dist/proxmox/beta-revision-56/`; notas em `.cache/rev56/notes.md`. Cache do CMake ficou com o relay.
 - **Teste (08:46–08:47, sozinho):** a tarefa padrão funcionou: ele repetiu andar, correr e pular 1 s depois. **Não escalou** nenhuma das 3 vezes em que o jogador local escalou (ele estava em outro lugar, sem o mesmo muro na frente; não conclusivo). Briga não foi testada.
@@ -528,6 +535,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — **Teste da rev. 56 lido:** sem crash; jogador de teste escala, briga, entra/sai de carro e dirige. Nenhum código alterado. Aguardando o feedback do usuário.
 - 2026-12-22 — Claude — **Rev. 56 (`0.1.55-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.55-rev56` (asi `d9b8d687…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`8d76a404…`); launcher sem mudança. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
 - 2026-12-22 — Claude — **Teste da rev. 55 analisado:** jogador de teste anda, corre e pula; crash ao entrar em carro. Mudanças (não publicadas, não testadas no jogo): grupo do jogador, remoção em duas etapas, relatório de falha com registradores e chamadas. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
 - 2026-12-22 — Claude — **Rev. 55 (`0.1.54-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.54-rev55` (asi `4da659da…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`62111f04…`); launcher sem mudança. Conteúdo: jogador de teste recebe a tarefa padrão. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
