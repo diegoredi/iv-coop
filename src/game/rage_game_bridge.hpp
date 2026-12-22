@@ -234,6 +234,7 @@ private:
     uint32_t next_skin_try_ms_ = 0;
     std::string skin_wait_; // locale key of what holds the chosen skin back (logged when it changes)
     void SetSkinWait(const char* reason);
+    void RestartGameClock(uint32_t now); // the game timer went back (episode or save loaded)
     mutable common::Episode skins_episode_ = common::Episode::Unknown;
     mutable std::vector<std::string> available_skins_;
     void TickLocalSkin();

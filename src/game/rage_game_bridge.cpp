@@ -370,6 +370,10 @@ bool RageGameBridge::IsRespawning() const noexcept {
 bool RageGameBridge::Refresh() {
     uint32_t now = game_time_ms_;
     if (Invoke<void>(native::GET_GAME_TIMER, &now)) {
+        // The game timer starts again from zero when another episode or a save is loaded in the same game.
+        // Deadlines kept on the old clock then lay minutes ahead: a host who played TLAD for ten minutes and
+        // then loaded GTA IV never got the skin chosen in F4 (it waited for its next try for ten minutes).
+        if (game_time_ms_ != 0 && now + 1000 < game_time_ms_) RestartGameClock(now);
         if (game_time_ms_ != 0) frame_seconds_ = static_cast<float>(std::min(now - game_time_ms_, 50u)) / 1000.0f;
         game_time_ms_ = now;
     }
@@ -2794,6 +2798,27 @@ void RageGameBridge::ProtectLocalPassenger() {
     passenger_protected_ = replica;
     common::logging::LogInfo(replica ? "Riding in a partner's vehicle: the local player stays seated through the copy's bumps."
                     : "Left the partner's vehicle: bike falls and windscreen ejection back to normal.");
+}
+
+void RageGameBridge::RestartGameClock(uint32_t now) {
+    common::logging::LogInfo("Game timer restarted (" + std::to_string(game_time_ms_) + " -> " + std::to_string(now) +
+                             " ms: another episode or a save was loaded); timed waits reset.");
+    next_skin_try_ms_ = 0;
+    next_police_ms_ = 0;
+    next_ammo_check_ms_ = 0;
+    next_mission_vehicle_check_ms_ = 0;
+    next_safe_record_ms_ = 0;
+    next_world_discovery_ms_ = 0;
+    explosion_shield_until_ms_ = now; // would have kept the player invincible for the old clock's minutes
+    reload_until_ms_ = 0;
+    respawn_ready_ms_.reset();
+    // The loaded game brings its own player character: wear the chosen skin again (or leave the protagonist if it
+    // does not exist in this episode), with a fresh voice.
+    worn_skin_ = "PLAYER";
+    voice_changed_ = false;
+    female_pain_ = false;
+    game_time_ms_ = now;
+    RefreshInvincibility();
 }
 
 void RageGameBridge::SetSkinWait(const char* reason) {
