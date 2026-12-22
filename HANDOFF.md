@@ -16,6 +16,14 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — teste da rev. 58 lido: o jogador de teste SEGUE o caminho (portas, escada, outro prédio); 3 defeitos encontrados, nenhum código alterado ainda**
+- **Teste (10:06:32–10:08:36, sozinho):** sem erro. Saiu do apartamento pela escada e atravessou o segundo prédio sem teleporte. Distância do ponto de 1 s antes: em geral 0,1–0,8 m dentro do apartamento; cresceu para 2–3 m correndo na rua (ele não corre mais que o jogador local, então nunca recupera).
+- **Defeito 1, escalada (10:07:01–07):** chegou ~2,7 m atrasado, recebeu o pulo antes de alcançar o muro, agarrou-se e ficou pendurado ~3 s até ser recolocado (8,2 m). Correção proposta: segurar a reprodução dos controles enquanto ele está atrasado (atraso extra limitado) e recuperar quando o jogador local parar, para as ações acontecerem no lugar certo.
+- **Defeito 2, ENTER ao sair do carro (10:07:21, 10:07:56, 10:08:13):** o ENTER do jogador local para SAIR do carro faz o boneco a pé correr para outro carro (10 a 20 m; um teleporte às 10:07:59). Correção: não repassar ENTER quando o jogador local estava em carro e o boneco está a pé.
+- **Defeito 3, carona:** só entrou no carro em 1 de 4 vezes (10:08:17); nas outras ficou parado ao lado da porta. Causa não apurada. Correção proposta: dar a tarefa de entrar como passageiro, como já se faz com as réplicas.
+- **Próximo:** corrigir os três, publicar se o usuário pedir, e então a etapa B (rede).
+
+### Passo anterior — rev. 58 publicada (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — correção de posição do jogador de teste publicada na rev. 58 (`0.1.57-phase3-beta`), NÃO testada no jogo**
 - **Publicado e verificado (assinatura + SHA pelas URLs públicas), a pedido do usuário:** GitHub `v0.1.57-rev58` (latest; asi `3f884eb0…`, sem IP), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`901ee623…`, com relay). Launcher sem mudança (2.1, revisão 3, `ec53489c…`). Arquivos em `dist/github/release-58/` e `dist/proxmox/beta-revision-58/`; notas em `.cache/rev58/notes.md`. Cache do CMake ficou com o relay.
 - **Como funciona (`src/game/path_follower.hpp`, código puro):** cada quadro de controles leva junto onde o jogador local estava, a câmera, o estado e o cômodo. 1 s depois o direcional é reapontado para esse ponto (direção no mundo, corrigida pela câmera atual); o jogo continua movendo e animando o boneco. Só mexe no direcional e no SPRINT; os outros botões passam intactos.
@@ -573,6 +581,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — Teste da rev. 58 lido: segue o caminho por portas, escada e prédio sem teleporte; defeitos na escalada (atraso), no ENTER ao sair do carro e na carona. Nenhum código alterado.
 - 2026-12-22 — Claude — **Rev. 58 (`0.1.57-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.57-rev58` (asi `3f884eb0…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`901ee623…`); launcher sem mudança. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
 - 2026-12-22 — Claude — **Correção de posição do jogador de teste** (`path_follower.hpp`): direcional reapontado para o caminho do jogador local 1 s antes; teleporte só se preso/longe. Não publicada, não testada no jogo. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
 - 2026-12-22 — Claude — Teste da rev. 57 em interiores lido: dentro funciona; removida a marcação periódica de cômodo (marcava na calçada). Falta correção de posição. Não publicado. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
