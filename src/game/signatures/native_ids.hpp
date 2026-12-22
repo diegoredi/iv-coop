@@ -28,6 +28,7 @@ inline constexpr uint32_t CLEAR_CAR_LAST_DAMAGE_ENTITY = 0x4D6665F7;
 inline constexpr uint32_t CLEAR_CHAR_LAST_DAMAGE_ENTITY = 0x0AB9317B;
 inline constexpr uint32_t CLEAR_CHAR_TASKS = 0x4AB470F3;
 inline constexpr uint32_t CLEAR_CHAR_TASKS_IMMEDIATELY = 0x3C116620;
+inline constexpr uint32_t CLEAR_ROOM_FOR_CHAR = 0x405B16CF;
 inline constexpr uint32_t CLEAR_WANTED_LEVEL = 0x205622AC;
 inline constexpr uint32_t CREATE_CAR = 0x2F1D6843;
 inline constexpr uint32_t CREATE_CHAR = 0x4A673763;

@@ -909,6 +909,63 @@ void RageGameBridge::LogTestPlayerRoom(uint32_t now) {
     }
 }
 
+bool RageGameBridge::ReadCameraYaw(float& degrees) const {
+    int32_t cam = 0;
+    float pitch = 0.0f, roll = 0.0f;
+    Invoke<void>(native::GET_GAME_CAM, &cam);
+    return cam && Invoke<void>(native::GET_CAM_ROT, cam, &pitch, &roll, &degrees) && std::isfinite(degrees);
+}
+
+void RageGameBridge::SteerTestPlayer(uint32_t now) {
+    float camera = 0.0f;
+    const bool has_camera = ReadCameraYaw(camera);
+    ControlFrame mine;
+    auto& path = mine.path;
+    Vec3 me{};
+    if (local_ped_ && player_peds::ReadLocalPad(mine.pad) &&
+        Invoke<void>(native::GET_CHAR_COORDINATES, local_ped_, &me.x, &me.y, &me.z)) {
+        path.position = me;
+        Invoke<void>(native::GET_CHAR_HEADING, local_ped_, &path.heading_deg);
+        path.states = ReadPedStates(local_ped_, path.speed);
+        path.camera_deg = camera;
+        path.has_camera = has_camera;
+        Invoke<void>(native::GET_KEY_FOR_CHAR_IN_ROOM, local_ped_, &path.room_key);
+        test_player_.controls.Push(now, mine);
+    } else {
+        me = {1e6f, 1e6f, 0.0f}; // no local character: nobody to bump into
+    }
+    const auto due = test_player_.controls.Next(now);
+    if (!due) return;
+    const int32_t handle = test_player_.handle;
+    PathFollower::Self self;
+    if (!Invoke<void>(native::GET_CHAR_COORDINATES, handle, &self.position.x, &self.position.y, &self.position.z)) return;
+    self.states = ReadPedStates(handle, self.speed);
+    self.camera_deg = camera;
+    self.has_camera = has_camera;
+    self.leader_now = me;
+    const auto step = test_player_.follower.Step(*due, self, now);
+    test_player_.gap = step.gap;
+    test_player_.max_gap = std::max(test_player_.max_gap, step.gap);
+    if (step.place != PathFollower::Place::No) {
+        const auto& to = due->path;
+        uint32_t room = 0;
+        Invoke<void>(native::GET_KEY_FOR_CHAR_IN_ROOM, handle, &room);
+        Invoke<void>(native::SET_CHAR_COORDINATES_NO_OFFSET, handle, to.position.x, to.position.y, to.position.z);
+        Invoke<void>(native::SET_CHAR_HEADING, handle, to.heading_deg);
+        // The room I was in at that very spot.
+        if (to.room_key) Invoke<void>(native::SET_ROOM_FOR_CHAR_BY_KEY, handle, to.room_key);
+        else if (room) Invoke<void>(native::CLEAR_ROOM_FOR_CHAR, handle);
+        ++test_player_.placed;
+        char text[200]{};
+        std::snprintf(text, sizeof(text), "Test player: put back on my path (%s), %.1f m away, from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f).",
+                      step.place == PathFollower::Place::Stuck ? "stuck" : "too far", step.gap, self.position.x,
+                      self.position.y, self.position.z, to.position.x, to.position.y, to.position.z);
+        common::logging::LogInfo(text);
+    }
+    player_peds::SetPad(kTestPlayerSlot, step.pad);
+    timeline_.test_pad.Add(step.pad);
+}
+
 void RageGameBridge::TickTestPlayer(uint32_t now) {
     if (test_player_.remove_ms && now >= test_player_.remove_ms) DeleteTestPlayer();
     if (!test_player_.handle) return;
@@ -923,12 +980,7 @@ void RageGameBridge::TickTestPlayer(uint32_t now) {
         return EndTestPlayer("too far from you: the ground is not loaded there");
     }
     if (local_ped_) LogTestPlayerRoom(now);
-    PadFrame local{};
-    if (player_peds::ReadLocalPad(local)) test_player_.controls.Push(now, local);
-    if (const auto due = test_player_.controls.Next(now)) {
-        player_peds::SetPad(kTestPlayerSlot, *due);
-        timeline_.test_pad.Add(*due);
-    }
+    SteerTestPlayer(now);
     if (now >= test_player_.next_report_ms) {
         test_player_.next_report_ms = now + 5000;
         Vec3 at{};
@@ -1093,6 +1145,10 @@ std::string RageGameBridge::TakeTimelineSecond() {
                           Distance(me, test), inputs >= timeline_.test_inputs_seen ? inputs - timeline_.test_inputs_seen : inputs);
             out += line;
             out += timeline::DescribePad(timeline_.test_pad) + "\n";
+            std::snprintf(line, sizeof(line), "           path: %.1f m from where I was 1 s before, max %.1f this second | put back %u times\n",
+                          test_player_.gap, test_player_.max_gap, test_player_.placed);
+            out += line;
+            test_player_.max_gap = test_player_.gap;
         }
         for (size_t id = 0; id < remote_peds_.size(); ++id) {
             const auto& heard = timeline_.partners[id];

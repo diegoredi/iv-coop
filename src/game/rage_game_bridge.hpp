@@ -2,6 +2,7 @@
 
 #include "game/episode_guard.hpp"
 #include "game/game_bridge.hpp"
+#include "game/path_follower.hpp"
 #include "game/player_pad.hpp"
 #include "game/timeline_record.hpp"
 
@@ -224,7 +225,11 @@ private:
         RoomInfo room;                 // as last logged
         int32_t leaving = 0;    // the hidden ped until it is deleted
         uint32_t remove_ms = 0; // != 0: ended and hidden, waiting to be deleted
-        DelayedPadStream controls{1000};
+        DelayedStream<ControlFrame> controls{1000};
+        PathFollower follower;
+        float gap = 0.0f;     // to where I was a second ago, now
+        float max_gap = 0.0f; // this second
+        uint32_t placed = 0;  // times it had to be put on the path
     };
     TestPlayer test_player_;
     void TickTestPlayer(uint32_t now);
@@ -232,6 +237,8 @@ private:
     void DeleteTestPlayer();
     RoomInfo ReadRoom(int32_t ped) const;
     void LogTestPlayerRoom(uint32_t now);
+    void SteerTestPlayer(uint32_t now);
+    bool ReadCameraYaw(float& degrees) const;
 
     // Second-by-second timeline: what was seen in every frame of the current second.
     struct PedSecond {

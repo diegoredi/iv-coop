@@ -1,4 +1,5 @@
 #include "game/skin_voices.hpp"
+#include "game/path_follower.hpp"
 #include "game/player_pad.hpp"
 #include "game/timeline_record.hpp"
 #include "common/logging/timeline.hpp"
@@ -2146,6 +2147,126 @@ void TestPadStream() {
     CHECK(stream.Size() <= 3);
 }
 
+// A leader walks a path; a follower that starts off it is moved only by its pad, as the game would move it.
+void TestPathFollower() {
+    using namespace ivcoop::game;
+    namespace timeline = ivcoop::game::timeline;
+    using ivcoop::common::Vec3;
+    constexpr float kRad = 3.14159265f / 180.0f;
+    const auto keys = [](float right, float up, bool sprint) {
+        PadFrame pad{};
+        const auto half = [](float v) { return static_cast<uint8_t>(128 + static_cast<int>(std::max(0.0f, v) * 127.0f)); };
+        pad[12] = half(-right); pad[13] = half(right); pad[14] = half(up); pad[15] = half(-up);
+        pad[1] = sprint ? 255 : 0;
+        return pad;
+    };
+    // How the game walks a character: stick relative to the camera; sprint runs.
+    struct Body {
+        Vec3 at{};
+        float speed = 0.0f;
+        void Walk(const PadFrame& pad, float camera, float dt) {
+            const float right = static_cast<float>(pad[13]) - pad[12], up = static_cast<float>(pad[14]) - pad[15];
+            speed = std::hypot(right, up) < 13.0f ? 0.0f : pad[1] > 127 ? 7.4f : 1.9f;
+            const float angle = camera * kRad + std::atan2(-right, up);
+            at.x += -std::sin(angle) * speed * dt;
+            at.y += std::cos(angle) * speed * dt;
+        }
+    };
+    for (const int fps : {30, 60, 144}) {
+        Body leader, follower;
+        follower.at = {2.0f, 0.0f, 0.0f}; // two metres to the side, as the test player is created
+        DelayedStream<ControlFrame> stream(1000);
+        PathFollower steer;
+        const float dt = 1.0f / static_cast<float>(fps);
+        std::vector<Vec3> trail;
+        float behind = 0.0f, off_path = 0.0f;
+        int placed = 0;
+        for (int i = 0; i < fps * 14; ++i) {
+            const auto now = static_cast<uint32_t>(1 + i * 1000 / fps);
+            const float t = static_cast<float>(i) * dt;
+            const float camera = 40.0f * std::sin(t); // turns all the time: the raw keys would go elsewhere
+            const auto pad = t > 11.0f ? keys(0, 0, false) : t > 7.0f ? keys(1, 0, false) : keys(0, 1, true);
+            leader.Walk(pad, camera, dt);
+            trail.push_back(leader.at);
+            ControlFrame frame;
+            frame.pad = pad;
+            frame.path.position = leader.at;
+            frame.path.speed = leader.speed;
+            frame.path.camera_deg = camera;
+            frame.path.has_camera = true;
+            stream.Push(now, frame);
+            const auto due = stream.Next(now);
+            if (!due) continue;
+            PathFollower::Self self;
+            self.position = follower.at;
+            self.speed = follower.speed;
+            self.camera_deg = camera;
+            self.has_camera = true;
+            self.leader_now = leader.at;
+            const auto step = steer.Step(*due, self, now);
+            if (step.place != PathFollower::Place::No) ++placed;
+            if (t > 5.0f && t < 11.0f) {
+                behind = std::max(behind, step.gap);
+                float nearest = 1e9f;
+                for (const auto& p : trail) nearest = std::min(nearest, std::hypot(p.x - follower.at.x, p.y - follower.at.y));
+                off_path = std::max(off_path, nearest);
+            }
+            follower.Walk(step.pad, camera, dt);
+        }
+        CHECK(off_path < 0.35f); // sideways: goes through the same doors
+        CHECK(behind < 1.0f);    // along the path (he runs no faster than the leader)
+        CHECK(placed == 0);
+        const float end = std::hypot(follower.at.x - leader.at.x, follower.at.y - leader.at.y);
+        CHECK(end < 1.6f);
+        CHECK(follower.speed == 0.0f); // settles instead of pacing around
+    }
+
+    ControlFrame frame;
+    frame.pad = keys(0, 1, true);
+    frame.pad[2] = 255; // jump
+    frame.path.position = {0, 3, 0};
+    frame.path.speed = 7.4f;
+    frame.path.has_camera = true;
+    PathFollower::Self self;
+    self.has_camera = true;
+    self.leader_now = {0, 9, 0};
+    const auto runs = [&](uint32_t ms) { // how often it is placed within `ms`
+        PathFollower steer;
+        int placed = 0;
+        for (uint32_t now = 1; now < ms; now += 16) placed += steer.Step(frame, self, now).place != PathFollower::Place::No;
+        return placed;
+    };
+    CHECK(PathFollower().Step(frame, self, 1).pad[2] == 255); // other buttons are untouched
+    CHECK(runs(900) == 0);
+    CHECK(runs(1100) == 1); // stuck behind a wall for a second
+    self.speed = 5.0f;
+    CHECK(runs(3000) == 0); // moving: no need
+    frame.path.position = {0, 30, 0};
+    CHECK(runs(600) == 0);
+    CHECK(runs(800) == 1); // far away
+    self.leader_now = frame.path.position;
+    CHECK(runs(3000) == 0); // never on top of the leader
+    self.leader_now = {0, 60, 0};
+    for (const uint32_t state : {timeline::Climbing, timeline::Ragdoll, timeline::GettingIn, timeline::InCar, timeline::Melee}) {
+        self.states = state;
+        CHECK(runs(3000) == 0); // never interrupts an action
+    }
+    self.states = timeline::GettingIn;
+    CHECK(PathFollower().Step(frame, self, 1).pad[14] == 128); // walking would cancel it
+    self.states = 0;
+    frame.path.states = timeline::InCar;
+    CHECK(PathFollower().Step(frame, self, 1).pad[14] == 128); // the leader is driving
+    CHECK(runs(3000) == 0);
+    // While climbing, the push keeps its direction in the world whatever the camera does.
+    frame.path.states = timeline::Climbing;
+    self.camera_deg = 90.0f; // looking west; the leader pushed north
+    const auto climb = PathFollower().Step(frame, self, 1).pad;
+    CHECK(climb[13] == 255 && climb[12] == 128 && climb[14] <= 129 && climb[15] <= 129);
+    // No camera: the raw controls.
+    self.has_camera = false;
+    CHECK(PathFollower().Step(frame, self, 1).pad == frame.pad);
+}
+
 #ifdef _WIN32
 // Opt-in check against the real game: IVCOOP_GTAIV_EXE=<GTAIV.exe 1.2.0.59> maps the executable as data and
 // rebases it (no code runs) and resolves the player addresses as the mod does in game; they must be the ones in
@@ -3049,6 +3170,7 @@ int main(int argc, char** argv) {
     TestReplicaStuck();
     TestFaultInfo();
     TestPadStream();
+    TestPathFollower();
     TestTimeline();
 #ifdef _WIN32
     TestPlayerSignaturesAgainstExe();

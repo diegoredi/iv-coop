@@ -1,0 +1,156 @@
+#pragma once
+
+#include "common/protocol/messages.hpp"
+#include "game/player_pad.hpp"
+#include "game/timeline_record.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <numbers>
+
+// Keeps a player character on the path of the player it copies. Repeating the buttons alone drifts (another
+// starting point, camera and obstacles), so the walking stick is re-aimed at where the leader was: the game still
+// moves and animates the character. Only one that is stuck or far away is placed. Pure code, unit-tested.
+namespace ivcoop::game {
+
+// Where the leader was, and what it was doing, when a pad frame was recorded.
+struct PathSample {
+    common::Vec3 position{};
+    float heading_deg = 0.0f; // GTA IV: 0 = north, counter-clockwise
+    float speed = 0.0f;       // horizontal, m/s
+    float camera_deg = 0.0f;  // the stick is relative to the camera
+    bool has_camera = false;
+    uint32_t states = 0;      // timeline::PedState
+    uint32_t room_key = 0;    // 0 = outside
+};
+
+struct ControlFrame {
+    PadFrame pad{};
+    PathSample path;
+};
+
+class PathFollower {
+public:
+    struct Self {
+        common::Vec3 position{};
+        float speed = 0.0f;
+        uint32_t states = 0;
+        float camera_deg = 0.0f; // the camera the game will use for this character
+        bool has_camera = false;
+        common::Vec3 leader_now{};
+    };
+    enum class Place { No, Stuck, Far };
+    struct Result {
+        PadFrame pad{};
+        Place place = Place::No; // put the character at the sample's position
+        float gap = 0.0f;        // horizontal distance to the sample
+    };
+
+    Result Step(const ControlFrame& frame, const Self& self, uint32_t now_ms) {
+        using namespace timeline;
+        constexpr uint32_t kVehicle = InCar | GettingIn;
+        constexpr uint32_t kBusy = InAir | Climbing | Ragdoll | GettingUp | Swimming | Injured | Dead;
+        const PathSample& leader = frame.path;
+        Result out;
+        out.pad = frame.pad;
+        const float ex = leader.position.x - self.position.x;
+        const float ey = leader.position.y - self.position.y;
+        out.gap = std::hypot(ex, ey);
+
+        if ((self.states & InCar) != 0) return Free(out);
+        if (((leader.states | self.states) & kVehicle) != 0) {
+            // The leader's keys drive a car, and walking cancels getting into one.
+            SetStick(out.pad, 0.0f, 0.0f);
+            return Free(out);
+        }
+        if (!leader.has_camera || !self.has_camera) return Free(out);
+
+        // The leader's stick as a direction in the world.
+        const float right = static_cast<float>(frame.pad[kRight]) - static_cast<float>(frame.pad[kLeft]);
+        const float up = static_cast<float>(frame.pad[kUp]) - static_cast<float>(frame.pad[kDown]);
+        const float push = std::min(1.0f, std::hypot(right, up) / 127.0f);
+        float vx = 0.0f, vy = 0.0f; // wanted velocity
+        if (push > 0.1f) {
+            const float angle = Radians(leader.camera_deg) + std::atan2(-right, up);
+            const float speed = std::max(leader.speed, push); // pushing against a wall counts too (climbing)
+            vx = -std::sin(angle) * speed;
+            vy = std::cos(angle) * speed;
+        }
+        const bool busy = ((leader.states | self.states) & (kBusy | Melee | Cover)) != 0;
+        bool correcting = false;
+        if (!busy) {
+            const bool standing = push <= 0.1f;
+            // Do not walk into the leader standing at the end of the path.
+            const bool leader_there = Flat(leader.position, self.leader_now) < kPersonalSpace;
+            if (standing && (leader_there ? out.gap < kPersonalSpace * 1.5f : out.gap < (closing_ ? 0.3f : 0.7f))) {
+                closing_ = false;
+            } else {
+                closing_ = standing;
+                correcting = out.gap > 0.15f;
+            }
+            if (correcting) {
+                const float pull = std::min(kMaxPull, out.gap * kPullPerSecond) / out.gap;
+                const float ahead = -(ex * vx + ey * vy) / std::max(0.01f, std::hypot(vx, vy));
+                vx += ex * pull;
+                vy += ey * pull;
+                if (out.gap > 0.5f && (leader.states & Ducking) == 0) {
+                    if (!standing && ahead > 1.0f) out.pad[kSprint] = 0;
+                    else if (std::hypot(vx, vy) > 3.2f) out.pad[kSprint] = 255;
+                }
+            }
+        }
+        const float wanted = std::hypot(vx, vy);
+        if (wanted < 0.3f) {
+            SetStick(out.pad, 0.0f, 0.0f);
+        } else {
+            const float relative = std::atan2(-vx, vy) - Radians(self.camera_deg);
+            const float size = correcting ? 1.0f : std::max(push, 0.3f);
+            SetStick(out.pad, -std::sin(relative) * size, std::cos(relative) * size);
+        }
+
+        const bool landing_free = Flat(leader.position, self.leader_now) > kPersonalSpace;
+        const bool far_away = out.gap > kFar || std::fabs(leader.position.z - self.position.z) > kFarHeight;
+        const bool stuck = out.gap > 1.0f && wanted > 1.0f && self.speed < 0.5f;
+        if (busy || !landing_free) return Free(out);
+        if (Lasted(far_away, far_since_ms_, now_ms, 700)) out.place = Place::Far;
+        else if (Lasted(stuck, stuck_since_ms_, now_ms, 1000)) out.place = Place::Stuck;
+        if (out.place != Place::No) far_since_ms_ = stuck_since_ms_ = 0;
+        return out;
+    }
+
+private:
+    static constexpr size_t kSprint = 1, kLeft = 12, kRight = 13, kUp = 14, kDown = 15;
+    static constexpr float kPullPerSecond = 1.5f;
+    static constexpr float kMaxPull = 3.0f;
+    static constexpr float kPersonalSpace = 1.0f;
+    static constexpr float kFar = 6.0f;
+    static constexpr float kFarHeight = 2.5f;
+
+    static float Radians(float degrees) { return degrees * std::numbers::pi_v<float> / 180.0f; }
+    static float Flat(const common::Vec3& a, const common::Vec3& b) { return std::hypot(a.x - b.x, a.y - b.y); }
+
+    // Each direction is its own control, 128 (off) to 255.
+    static void SetStick(PadFrame& pad, float right, float up) {
+        const auto half = [](float v) { return static_cast<uint8_t>(128 + std::lround(std::clamp(v, 0.0f, 1.0f) * 127.0f)); };
+        pad[kLeft] = half(-right);
+        pad[kRight] = half(right);
+        pad[kUp] = half(up);
+        pad[kDown] = half(-up);
+    }
+    static bool Lasted(bool condition, uint32_t& since, uint32_t now, uint32_t ms) {
+        if (!condition) since = 0;
+        else if (since == 0) since = std::max<uint32_t>(1, now);
+        return condition && now - since >= ms;
+    }
+    Result Free(const Result& result) {
+        far_since_ms_ = stuck_since_ms_ = 0;
+        return result;
+    }
+
+    uint32_t far_since_ms_ = 0;
+    uint32_t stuck_since_ms_ = 0;
+    bool closing_ = false; // walking up to a leader who stopped
+};
+
+} // namespace ivcoop::game

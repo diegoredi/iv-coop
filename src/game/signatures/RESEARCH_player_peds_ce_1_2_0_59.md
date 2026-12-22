@@ -114,3 +114,9 @@ the handlers above were found.
 - Created indoors, the test player was visible and the game itself moved it between rooms of the same interior.
 - `GET_INTERIOR_AT_COORDS` also returns the interior on the pavement outside (bounding box): do not derive a room from it.
 - It fails to follow through doors because its path is offset, not because of rooms: position correction is needed.
+
+### Walking stick (used by `path_follower.hpp`)
+
+- `MOVE_LEFT/RIGHT/UP/DOWN` (12-15) are separate controls, 128 = off to 255 = full (keyboard, from the recorded timelines).
+- Character heading = camera yaw (`GET_CAM_ROT`) + stick angle, counter-clockwise: up 0, left +90 (left+up seen as +45).
+- `SET_CHAR_COORDINATES_NO_OFFSET` (`0xBAB730` -> `0x94E830`) places the ped through its vtable slot `+0x7C`.
