@@ -16,13 +16,14 @@
 ---
 
 ## Último passo
-**2026-12-22 — Claude (Claude Code) — correção do jogador de teste (tarefa padrão + distância); código pronto, NÃO publicado e NÃO testado no jogo**
+**2026-12-22 — Claude (Claude Code) — correção do jogador de teste (tarefa padrão + distância); publicada na rev. 55 (`0.1.54-phase3-beta`), NÃO testada no jogo**
+- **Publicado e verificado (assinatura + SHA pelas URLs públicas), a pedido do usuário:** GitHub `v0.1.54-rev55` (latest; asi `4da659da…`, sem IP), Proxmox `beta/v2/` (mesmos) e `beta/` legado (`62111f04…`, com relay). **Launcher sem mudança** (2.1, revisão 3, `ec53489c…`): o usuário pediu para não fazer outro; o que ele tem atualiza o mod sozinho. Arquivos em `dist/github/release-55/` e `dist/proxmox/beta-revision-55/`; notas em `.cache/rev55/notes.md`. Cache do CMake ficou com o relay.
 - **O usuário confirmou** ("Foi exatamente isso") o relato segundo a segundo do teste da rev. 54: a linha do tempo é confiável.
 - **Tarefa padrão:** `player_peds::Create` agora termina como o `CREATE_PLAYER` do jogo: pega a tarefa padrão do ped e a entrega com prioridade 4 (`assign_task`, `task_source_offset`, `default_task_slot`, `intelligence_offset`, `task_manager_offset` em `PlayerAddresses`, lidos por padrão de bytes). O próprio jogo usa o mesmo caminho para todo ped de jogador (`0x9E4F74`). Log esperado: `Player peds: default on-foot task assigned.`
 - **Falha no meio da criação:** o jogador pela metade é removido (antes ficaria no mundo lendo os controles locais).
 - **Distância:** o jogador de teste é removido a mais de 150 m do jogador local (caía pelo chão a ~268 m). Na etapa B, parceiro longe precisa de outra solução (congelar ou usar a posição da rede).
 - **Verificado:** build sem avisos, CTest 100% (3×), conferência contra o `GTAIV.exe` real, 42 pytest, FSD 0.
-- **Próximo:** publicar a rev. 55 (se o usuário pedir) e repetir o teste: ele anda, corre, pula, escala, briga, entra em carro?
+- **Próximo:** o usuário repete o teste com a rev. 55 e a IA lê `ivcoop-timeline.log`: ele anda, corre, pula, escala, briga, entra em carro?
 
 ### Passo anterior — leitura do teste da rev. 54 (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — leitura do teste da rev. 54 (`ivcoop.log` + `ivcoop-timeline.log`, sozinho, 08:18–08:22): o jogador de teste nasce e recebe os controles, mas não obedece; causa provável achada, sem mudança de código**
@@ -365,7 +366,7 @@
 - **Nativas:** IDs em `src/game/signatures/native_ids.hpp`. Sempre tire os IDs do catálogo `NativeFunction/SC-CL` `bin/include/GTAIV/natives32.h` (assinaturas) / `consts32.h` (enums); eles **não** são hashes do nome.
 
 ## Testes pendentes no jogo (em aberto)
-**Protótipo etapa A + linha do tempo (rev. 54)** (sozinho, sem sessão; guardar `ivcoop.log` e `ivcoop-timeline.log`)
+**Protótipo etapa A + linha do tempo (repetir na rev. 55)** (sozinho, sem sessão; guardar `ivcoop.log` e `ivcoop-timeline.log`)
 - [x] (rev. 54, pelo log) F9 → `=`: aparece um segundo Niko 2 m à direita; log `Player peds ready`, `Player peds: game player 1 created`, `CPlayerPed::ProcessInput hooked`.
 - [ ] **FALHOU na rev. 54 (fica parado; ver "Último passo").** Ele repete andar, correr, pular, escalar, socar/chutar, agachar, cobertura 1 s depois (log `Test player: N input frames played` subindo). Anotar o que ele **não** repete.
 - [ ] Nada quebra no jogador local (câmera, HUD, controles) enquanto ele existe; some depois de 2 min ou com `=` de novo, sem travar.
@@ -515,6 +516,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — **Rev. 55 (`0.1.54-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.54-rev55` (asi `4da659da…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`62111f04…`); launcher sem mudança. Conteúdo: jogador de teste recebe a tarefa padrão. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
 - 2026-12-22 — Claude — **Jogador de teste corrigido** (não publicado, não testado no jogo): recebe a tarefa padrão a pé ao ser criado; removido a mais de 150 m; criação que falha no meio é desfeita. Relato do teste da rev. 54 confirmado pelo usuário. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
 - 2026-12-22 — Claude — **Teste da rev. 54 analisado pelos logs:** jogador de teste criado e lendo os controles, mas parado (falta a tarefa padrão que o `CREATE_PLAYER` do jogo entrega em `0xBB548E`); cai pelo chão com o jogador local a mais de ~250 m. Causas por análise estática, não confirmadas no jogo. Só documentação.
 - 2026-12-22 — Claude — **Rev. 54 (`0.1.53-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.53-rev54` (latest; asi `c0cbff71…`, launcher-3 `ec53489c…` sem mudança), Proxmox `beta/v2/` (mesmos) e `beta/` legado (`2f914c33…`, com relay). Conteúdo: jogador de teste (F9 `=`) e `ivcoop-timeline.log`. Build sem avisos, CTest 3×, 42 pytest, FSD 0. **Não testada no jogo**; aguardando os dois logs do usuário.
