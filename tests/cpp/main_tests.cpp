@@ -1,3 +1,4 @@
+#include "game/skin_voices.hpp"
 #include "net/steam/steam_session.hpp"
 #include "client/coop_runtime.hpp"
 #include "common/logging/log.hpp"
@@ -2512,6 +2513,41 @@ void TestSteamSession() {
     }
 }
 
+void TestSkinVoices() {
+    using ivcoop::common::Episode;
+    using ivcoop::game::VoiceForSkin;
+    // The protagonist's own voice per episode.
+    CHECK(VoiceForSkin("player", Episode::IV).voice == "NIKO_NORMAL_1");
+    CHECK(VoiceForSkin("PLAYER", Episode::TLAD).voice == "JOHNNY_NORMAL_1");
+    CHECK(VoiceForSkin("PLAYER", Episode::TBoGT).voice == "LUIS_NORMAL_1");
+    // Characters speak as themselves, with the episode's own recording first.
+    CHECK(VoiceForSkin("ig_roman", Episode::IV).voice == "ROMAN_NORMAL_1");
+    CHECK(VoiceForSkin("IG_ROMAN", Episode::TLAD).voice == "ROMAN");
+    CHECK(VoiceForSkin("IG_BILLY", Episode::TLAD).voice == "BILLY");
+    CHECK(VoiceForSkin("IG_ARMANDO", Episode::TBoGT).voice == "ARMANDO_1");
+    CHECK(VoiceForSkin("IG_LUIS", Episode::TBoGT).voice == "LUIS_NORMAL_1");
+    CHECK(VoiceForSkin("M_Y_COP", Episode::TLAD).voice == "M_Y_COP_WHITE");
+    // A voice another episode recorded is not used: a generic voice of the same sex instead.
+    CHECK(VoiceForSkin("IG_LUIS", Episode::IV).voice == ivcoop::game::kGenericMaleVoice);
+    CHECK(VoiceForSkin("IG_JOHNNYBIKER", Episode::TBoGT).voice == ivcoop::game::kGenericMaleVoice);
+    const auto daisy = VoiceForSkin("IG_DAISY", Episode::IV);
+    CHECK(daisy.female && daisy.voice == ivcoop::game::kGenericFemaleVoice);
+    // Women get a woman's voice (and pain cries); every skin of every episode has a voice.
+    CHECK(VoiceForSkin("IG_MICHELLE", Episode::IV).female && VoiceForSkin("F_Y_MULTIPLAYER", Episode::IV).female);
+    CHECK(!VoiceForSkin("M_Y_MULTIPLAYER", Episode::IV).female);
+    for (const auto ep : {Episode::IV, Episode::TLAD, Episode::TBoGT}) {
+        ivcoop::game::EpisodeGuard guard;
+        guard.SetActiveEpisode(ep);
+        for (const auto skin : guard.Skins()) {
+            const auto v = VoiceForSkin(skin, ep);
+            CHECK(!v.voice.empty());
+            CHECK(v.female == (v.voice.rfind("F_", 0) == 0 || v.voice == "MICHELLE" || v.voice == "MALLORIE" ||
+                               v.voice == "KATE_MCREARY" || v.voice == "ASHLEY" || v.voice == "MARTA" ||
+                               v.voice == "DAISY" || v.voice == "MARGOT" || v.voice == "DESSIE"));
+        }
+    }
+}
+
 void TestSkins() {
     using namespace ivcoop::common;
     using namespace ivcoop::common::protocol;
@@ -2753,6 +2789,7 @@ int main(int argc, char** argv) {
     TestWorldDamageAndCheats();
     TestMissionSync();
     TestSkins();
+    TestSkinVoices();
     TestSteamSession();
     TestSteamJoin();
     TestPoliceAndExplosions();

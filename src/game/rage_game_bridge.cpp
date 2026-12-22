@@ -4,6 +4,7 @@
 
 #include "game/rage_runtime.hpp"
 #include "game/replica_motion.hpp"
+#include "game/skin_voices.hpp"
 #include "game/signatures/native_ids.hpp"
 
 #include <windows.h>
@@ -2820,6 +2821,24 @@ void RageGameBridge::TickLocalSkin() {
     }
     worn_skin_ = to_protagonist ? "PLAYER" : wanted_skin_;
     common::logging::LogInfo("Skin worn: " + worn_skin_ + " (" + std::to_string(weapons.size()) + " weapon(s) kept).");
+    ApplySkinVoice(worn_skin_);
+}
+
+// The model change keeps the player's voice: the skin's own voice (skin_voices.hpp), and a woman's pain cries.
+void RageGameBridge::ApplySkinVoice(const std::string& skin) {
+    const bool protagonist = skin == "PLAYER";
+    if (protagonist && !voice_changed_ && !female_pain_) return; // never touched: the game's own voice stays
+    const auto voice = VoiceForSkin(skin, episode_guard_.ActiveEpisode());
+    const std::string name(voice.voice);
+    Invoke<void>(native::SET_LOCAL_PLAYER_VOICE, name.c_str());
+    voice_changed_ = !protagonist;
+    std::string pain = "unchanged";
+    if (voice.female != female_pain_) {
+        pain = std::string(voice.female ? kFemalePainVoice : kMalePainVoice);
+        Invoke<void>(native::SET_LOCAL_PLAYER_PAIN_VOICE, pain.c_str());
+        female_pain_ = voice.female;
+    }
+    common::logging::LogInfo("Skin voice: " + name + " (pain voice " + pain + ").");
 }
 
 void RageGameBridge::ResetSession() {

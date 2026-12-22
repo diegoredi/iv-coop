@@ -234,6 +234,9 @@ private:
     mutable common::Episode skins_episode_ = common::Episode::Unknown;
     mutable std::vector<std::string> available_skins_;
     void TickLocalSkin();
+    void ApplySkinVoice(const std::string& skin);
+    bool voice_changed_ = false; // the protagonist's voice was replaced: put it back with his skin
+    bool female_pain_ = false;   // the pain voice is a woman's: back to a man's with a man's skin
     common::Episode inventory_episode_ = common::Episode::Unknown;
     std::optional<uint32_t> respawn_death_ms_;
     std::optional<uint32_t> respawn_ready_ms_;
