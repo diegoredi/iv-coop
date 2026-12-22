@@ -16,6 +16,13 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — 1º teste da rev. 57 lido: sem erro, animações OK, os dois andaram JUNTOS no mesmo carro; o interior NÃO foi testado (ninguém entrou)**
+- **Teste (09:26–09:29, sozinho):** o usuário começou dentro do apartamento (interiores 78083/77827), saiu pela porta perto de (596, 1401) e só então criou o jogador de teste, na rua. Nenhum dos dois entrou em prédio depois ("não consegui entrar"). O jogador de teste ficou `visible` o tempo todo e saiu no fim dos 2 minutos.
+- **Novo:** às 09:27:43 ele entrou no carro em que o usuário estava; andaram juntos até 09:28:01 e os dois saíram. Também pulou, escalou e brigou. Nenhum erro no `ivcoop.log`.
+- `GET_INTERIOR_AT_COORDS` dá o interior também na calçada em frente à porta (cômodo 0 é normal ali).
+- **Próximo:** o usuário vai repetir criando-o já DENTRO do prédio; ler `place:` e as trocas de cômodo. Depois, etapa B.
+
+### Passo anterior — rev. 57 publicada (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — feedback da rev. 56: "funcionou normal", mas o jogador de teste SUMIU num local interno (prédio). Correção publicada na rev. 57 (`0.1.56-phase3-beta`), NÃO testada no jogo**
 - **Publicado e verificado (assinatura + SHA pelas URLs públicas), a pedido do usuário:** GitHub `v0.1.56-rev57` (latest; asi `6b9770db…`, sem IP), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`9a1e5448…`, com relay). Launcher sem mudança (2.1, revisão 3, `ec53489c…`). Arquivos em `dist/github/release-57/` e `dist/proxmox/beta-revision-57/`; notas em `.cache/rev57/notes.md`. Cache do CMake ficou com o relay.
 - **Feedback do usuário:** funcionou normal; sumiu ao entrar em um prédio; o usuário caiu de um lugar alto; os socos eram dele, testando num pedestre.
@@ -546,6 +553,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — 1º teste da rev. 57 lido: sem erro; jogador de teste andou junto no carro do usuário; interior ainda não testado. Nenhum código alterado.
 - 2026-12-22 — Claude — **Rev. 57 (`0.1.56-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.56-rev57` (asi `6b9770db…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`9a1e5448…`); launcher sem mudança. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
 - 2026-12-22 — Claude — Jogador de teste some em interiores: passa a receber o cômodo do jogador local; cômodo e visibilidade no log. Não publicado, não testado no jogo. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
 - 2026-12-22 — Claude — **Teste da rev. 56 lido:** sem crash; jogador de teste escala, briga, entra/sai de carro e dirige. Nenhum código alterado. Aguardando o feedback do usuário.
