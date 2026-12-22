@@ -16,6 +16,15 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — teste da rev. 59 lido (11:01–11:02, SÓ com o jogador de teste, sem sessão): sem crash; a etapa B em rede continua SEM teste no jogo**
+- **Alt+F4:** nenhum erro no `ivcoop.log`, nenhum relatório novo em `ivcoop_crash.log` (o que existe é da rev. 55) e nenhum evento do Windows às 11:02.
+- **Funcionou:** 63 s de clone sem falha do motor e sem recolocação (0 vezes); correu, brigou (`MELEE FIGHT`), entrou no prédio e subiu a escada, com as salas certas; caiu e levantou.
+- **Observado:** distância do caminho de 0,1–1 m no prédio, mas 1–2,8 m correndo na rua e até 4,6 m depois de queda/briga (recupera sozinho). ENTER ao sair do carro: não correu mais para outro carro.
+- **Não testado:** escalada do clone (o usuário escalou às 11:01:23, antes de criar o clone às 11:01:36), tiro/mira/cobertura, dirigir de verdade (os carros quase não andaram). **Ainda falha:** carona do clone (0 de 3 entradas).
+- **Fora do mod:** o Windows registra `GTAIV.exe` caindo no mesmo segundo em que abre (09:32:58, 10:05:53 e outras desde 19/12). Nos dumps o `ivcoop.asi` nem está carregado; a abertura seguinte funciona. Não investigado.
+- **Próximo:** teste a dois com a rev. 59 (o launcher do GitHub não tem relay: convidar pela Steam, tecla 8 no F9, ou configurar `relay`) e um teste rápido de escalada com o clone já criado.
+
+### Passo anterior — rev. 59 publicada (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — ETAPA B: o parceiro vira um jogador real do jogo, movido pelos comandos que ele envia. Publicado na rev. 59 (`0.1.58-phase3-beta`), NÃO testado no jogo**
 - **Publicado e verificado (assinatura + SHA pelas URLs públicas), a pedido do usuário:** GitHub `v0.1.58-rev59` (latest; asi `de1674f6…`, sem IP), Proxmox `beta/v2/` (mesmo asi) e `beta/` (asi `0cb8e60d…`, com relay). Launcher 2.1 sem mudança.
 - **Rede:** pacote novo `PlayerControls` (22, canal 1), ~30 Hz, com os últimos 8 quadros de comandos (cada quadro viaja em vários pacotes; perder um pacote não perde uma tecla). Host retransmite. Versão do protocolo continua 5: quem não envia comandos (revisão antiga) aparece como o boneco de antes. `PlayerSnapshot` continua para arma, mira, vida e veículo.
@@ -597,6 +606,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — Teste da rev. 59 lido (só o clone): sem crash, seguiu o caminho sem ser recolocado; escalada do clone e sessão a dois ainda não testadas — sem mudança de código.
 - 2026-12-22 — Claude — **Rev. 59 (`0.1.58-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.58-rev59` (asi `de1674f6…`), `beta/v2/` e `beta/` (asi `0cb8e60d…`) — CTest 3×, exe real, 42 pytest, FSD 0; não testada no jogo.
 - 2026-12-22 — Claude — **Etapa B: parceiro como jogador real movido por comandos da rede**, escalada que espera o muro, `GetPad` interceptada — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — Teste da rev. 58 lido: segue o caminho por portas, escada e prédio sem teleporte; defeitos na escalada (atraso), no ENTER ao sair do carro e na carona. Nenhum código alterado.
