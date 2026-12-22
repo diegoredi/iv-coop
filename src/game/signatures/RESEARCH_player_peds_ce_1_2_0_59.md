@@ -1,0 +1,53 @@
+# Research: partners as real player peds (GTAIV.exe 1.2.0.59)
+
+Static analysis of the Steam `GTAIV.exe` 1.2.0.59 (Complete Edition, image base `0x400000`, not packed),
+done 2026-12-22 with capstone, guided by IV-Network (`GTA-Network/IV-Network`, targets 1.0.7.0 and
+EFLC 1.1.2.0: its absolute addresses do **not** apply here). Addresses below are for orientation only:
+code must resolve them at runtime from native handlers with byte checks, like `ResolvePhysicsAddresses`
+(AGENTS.md rule 3). Nothing here has been run in game yet.
+
+## Why `CREATE_PLAYER` crashed (0x335E3951)
+
+Handler `0xBB1C80` → implementation `0xBB53B0(const Vector3* pos)`. The player index argument is **ignored**.
+It calls `FindPlayerPed()` (`0x93F050`); only when **no** local player ped exists does it create one through
+`CreatePlayer` below (with `data = 0x0100`, i.e. the local player). When a player ped already exists the
+pointer stays `NULL` and the next call (`mov ecx, ebx; call 0x9F19C0`) dereferences it: access violation.
+So in CE `CREATE_PLAYER` is only the game-start "create the local player" command. It is not a dead end.
+
+## The engine still has the multiplayer machinery
+
+| What | Address (1.2.0.59) | Notes |
+|---|---|---|
+| `CPlayerInfo* g_players[32]` | `0x11A8808` | `GetPlayerInfo(i)` = `0x93FBE0` (`i <= 0x1F`), reached from the `CHANGE_PLAYER_MODEL` impl `0xBB3130` |
+| local player index | `0x1036F14` (int, -1 = none) | read by `FindPlayerPed` `0x93F050` |
+| `CPlayerInfo` | size `0x5D0`, ctor `0x8D12A0` | `+0x4E6` byte index, `+0x4E8` state (2 = playing), `+0x598` `CPlayerPed*`, `SetPed` = `0x8D3530` |
+| `CreatePlayer(WORD* data, int index, int model, bool)` | `0x93E960` | deletes an existing player in that slot (`0x93EB70`), allocates the `CPlayerInfo`, asks the ped factory for a player ped, sets state 2. `data[0] == 0 && data[1] != 0` makes this index the **local** player (writes `0x1036F14`); IV-Network used `MAKEWORD(playerNumber, 1)` for remotes |
+| ped factory | `CPedFactory* [0x166D9F4]`, vtable `0xFE0AC4` | `+0x1C` = `CreatePlayerPed(data, model, index, matrix, flag)` `0x5C3A90` → pool alloc + ctor |
+| `CPlayerPed::CPlayerPed(data, model, index)` | `0xA298D0` | vtable **`0xE9BBCC`** (parent `CPed` `0xE985EC`); stores `data` at `+0x218/+0x219`, `CPlayerInfo*` at `+0x228` |
+| `CPlayerPed::ProcessInput` | vtable `+0x74` → `0xA2BCD0` | **same slot as IV-Network's 1.0.7.0 hook**. Skips all input when `+0x218 != 0 && +0x219 != 0` (network clone) |
+| player pad | `CPad` array at `0x117E700`, stride **`0x3A84`**, 2 pads | `GetPad()` `0x8F69D0` returns pad 0; `0x8F69E0` picks pad 0 or 1 by the local player state. Control `i` values at `+0x269C + i*16` (`IS_CONTROL_PRESSED` impl `0xB98BE0`) |
+
+Native registration in the exe: `push <handler>; push <hash>; call 0x86E820` (one per native), which is how
+the handlers above were found.
+
+## How IV-Network makes a remote player move like a player (to port)
+
+1. Free `CPlayerInfo` slot, player ped created through the game's own path (here: `CreatePlayer` with a
+   non-local `data`), then the "network clone" byte cleared so `ProcessInput` runs.
+2. Hook `CPlayerPed::ProcessInput` (vtable `+0x74`) and the vehicle `ProcessInput`s (`CAutomobile`, `CBike`,
+   `CBoat`, `CHeli`, `CPlane`, `CTrain`, also vtable `+0x74` there). Before the call, when the ped is a remote
+   player: save the global pad and the local slot of `g_players`, copy the remote player's pad into the global
+   pad and put the remote `CPlayerInfo` in the local slot ("context switch"); after the call, restore both.
+3. Each remote player's pad is filled from the network (the partner's real inputs), plus position/rotation
+   correction for drift. The game itself then plays every animation: climbing, melee, cover, vehicles.
+
+## Prototype plan
+
+- **Stage A (local, no network):** dev key creates player slot 1 next to the local player; context-switch hook
+  on `+0x74`; a scripted pad (walk, sprint, jump at a wall, punch). Success = the second ped climbs and
+  fights with the game's own animations and the local player is unaffected.
+- **Stage B:** the partner's real pad state over the network (inputs at ~30 Hz + position correction), in place
+  of the NPC replica on foot; then vehicles.
+- **Known risks:** what else reads `+0x218/+0x219`; code that calls `FindPlayerPed`/local index during the
+  switched call (camera, HUD, wanted level); mission scripts that iterate players; **saving with extra
+  `CPlayerInfo` slots** (remove them before any save: AGENTS.md rule 6); death/respawn flow for non-local players.
