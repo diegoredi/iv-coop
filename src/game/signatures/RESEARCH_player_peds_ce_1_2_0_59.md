@@ -101,3 +101,10 @@ the handlers above were found.
   the ped was deleted (component drawing, object at `ped+0xE98`).
 - `Create` now also calls `0xA2D490` (player group). The enter-vehicle task reads the group unchecked through
   `FindPlayerPed` (`0xD8C091`), but this is not proven to be the fault. `fault_info.hpp` logs the exact place next time.
+
+### Rev. 56 test result and interiors
+
+- No fault: the test player climbed, fought, entered, left and drove cars. The user saw it vanish in a building.
+- Room tracker at `ped+0x80` (interior `+0x30`, room index `+0x38`); `GET_KEY_FOR_CHAR_IN_ROOM` (`0xBA7270`) reads it.
+- `SET_ROOM_FOR_CHAR_BY_KEY` (`0xBADD40` -> `0xA0B580`) applies the room at once when `ped+0x219` is set (our test
+  player, through `0xA0B4B0`); for other peds it takes another path (`0x9E5520`, not analysed).

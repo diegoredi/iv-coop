@@ -208,12 +208,21 @@ private:
     uint32_t replay_window_ms_ = 0;
     int replays_in_window_ = 0;
     bool IsRecentExplosion(const common::Vec3& position) const;
+    // The room the game has a character in: it draws characters inside a building only through their room.
+    struct RoomInfo {
+        int32_t interior = 0;    // the interior it is assigned to (0 = outside)
+        uint32_t room_key = 0;   // the room it is assigned to (0 = outside)
+        int32_t interior_at = 0; // the interior at its position
+    };
     // Test player (prototype of partners as real game players): game player kTestPlayerSlot, fed with the
     // local controls a second late.
     struct TestPlayer {
         int32_t handle = 0;
         uint32_t until_ms = 0;
         uint32_t next_report_ms = 0;
+        uint32_t next_room_check_ms = 0;
+        uint32_t no_room_since_ms = 0; // inside my interior without a room since then (0 = fine)
+        RoomInfo room;                 // as last logged
         int32_t leaving = 0;    // the hidden ped until it is deleted
         uint32_t remove_ms = 0; // != 0: ended and hidden, waiting to be deleted
         DelayedPadStream controls{1000};
@@ -222,6 +231,8 @@ private:
     void TickTestPlayer(uint32_t now);
     void EndTestPlayer(const char* why);
     void DeleteTestPlayer();
+    RoomInfo ReadRoom(int32_t ped) const;
+    void FixTestPlayerRoom(uint32_t now);
 
     // Second-by-second timeline: what was seen in every frame of the current second.
     struct PedSecond {

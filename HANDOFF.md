@@ -16,6 +16,16 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — feedback da rev. 56: "funcionou normal", mas o jogador de teste SUMIU num local interno (prédio). Correção pronta, NÃO publicada e NÃO testada no jogo**
+- **Feedback do usuário:** funcionou normal; sumiu ao entrar em um prédio; o usuário caiu de um lugar alto; os socos eram dele, testando num pedestre.
+- **Causa provável, não provada:** o jogo só desenha um personagem dentro de um prédio pelo cômodo em que ele está marcado, e o mod nunca marcava o jogador de teste. O log da rev. 56 não gravava o cômodo. Outra explicação possível: o fim dos 2 minutos (09:11:37) ou o limite de 150 m (09:09:14), que também o removem.
+- **Mudança (`rage_game_bridge.cpp`):** ao criar, copia o cômodo do jogador local, se estiverem no mesmo interior; depois, se ficar 300 ms no mesmo interior sem cômodo, é posto no cômodo do jogador local (`SET_ROOM_FOR_CHAR_BY_KEY`). Só cobre o caso em que os dois estão no mesmo interior.
+- **Log:** `ivcoop-timeline.log` ganhou a linha `place:` (dentro/fora, cômodo, visível, na tela) para cada personagem; `ivcoop.log` registra cada troca de cômodo do jogador de teste.
+- **Verificado:** build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
+- **A conferir:** as réplicas dos parceiros também nunca recebem cômodo; podem ter o mesmo defeito.
+- **Próximo:** publicar a rev. 57 (se o usuário pedir), testar num prédio e seguir para a etapa B.
+
+### Passo anterior — leitura do teste da rev. 56 (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — teste da rev. 56 lido: sem crash; o jogador de teste ESCALA, BRIGA, ENTRA em carro, SAI e DIRIGE**
 - **Teste (09:06–09:11, sozinho, duas criações):** nenhuma falha no `ivcoop.log`. Escalou às 09:09:50, 09:10:07, :11 e :13; caiu, virou ragdoll e levantou (09:10:15–17); entrou em carro às 09:10:38 e saiu às :44; brigou de 09:10:53 a 09:11:17; entrou às 09:11:32 no carro que o usuário acabara de deixar e o moveu até o fim dos 2 minutos.
 - **Visto no log, ainda sem causa provada:** ele se afasta do caminho do usuário (as teclas são as mesmas, mas a posição e os obstáculos são outros); às 09:10:23–26 começou a tirar alguém do carro e desistiu (coincide com a tecla de andar repetida); às 09:11:18–21 recebeu ENTER perto do carro e não entrou; perdeu vida na briga (183 → 164) sem o log dizer quem bateu.
@@ -535,6 +545,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — Jogador de teste some em interiores: passa a receber o cômodo do jogador local; cômodo e visibilidade no log. Não publicado, não testado no jogo. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
 - 2026-12-22 — Claude — **Teste da rev. 56 lido:** sem crash; jogador de teste escala, briga, entra/sai de carro e dirige. Nenhum código alterado. Aguardando o feedback do usuário.
 - 2026-12-22 — Claude — **Rev. 56 (`0.1.55-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.55-rev56` (asi `d9b8d687…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`8d76a404…`); launcher sem mudança. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
 - 2026-12-22 — Claude — **Teste da rev. 55 analisado:** jogador de teste anda, corre e pula; crash ao entrar em carro. Mudanças (não publicadas, não testadas no jogo): grupo do jogador, remoção em duas etapas, relatório de falha com registradores e chamadas. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.

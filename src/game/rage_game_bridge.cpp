@@ -813,6 +813,8 @@ namespace {
 constexpr int kTestPlayerSlot = 1;
 constexpr uint32_t kTestPlayerLifetimeMs = 120000;
 constexpr uint32_t kTestPlayerRemoveDelayMs = 500;
+constexpr uint32_t kRoomCheckMs = 100;
+constexpr uint32_t kRoomMissingMs = 300; // the game itself updates rooms as characters cross doors
 // The game keeps the ground solid only around the local player: at ~268 m the test player fell through it.
 constexpr float kTestPlayerMaxDistance = 150.0f;
 } // namespace
@@ -853,6 +855,10 @@ bool RageGameBridge::SetTestPlayer(bool enabled) {
     test_player_.next_report_ms = game_time_ms_ + 5000;
     test_player_.controls.Clear();
     Invoke<void>(native::SET_CHAR_HEADING, handle, degrees);
+    // Created beside a player who is indoors: same room, or the game would not draw him.
+    if (const auto mine = ReadRoom(local_ped_); mine.room_key && ReadRoom(handle).interior_at == mine.interior_at) {
+        Invoke<void>(native::SET_ROOM_FOR_CHAR_BY_KEY, handle, mine.room_key);
+    }
     common::logging::LogInfo("Test player: game player " + std::to_string(kTestPlayerSlot) +
                              " repeats your controls 1 s later for 2 minutes. Do not save the game while it exists.");
     return true;
@@ -875,6 +881,42 @@ void RageGameBridge::DeleteTestPlayer() {
     test_player_ = {};
 }
 
+RageGameBridge::RoomInfo RageGameBridge::ReadRoom(int32_t ped) const {
+    RoomInfo out;
+    if (!PedExists(ped)) return out;
+    Invoke<void>(native::GET_INTERIOR_FROM_CHAR, ped, &out.interior);
+    Invoke<void>(native::GET_KEY_FOR_CHAR_IN_ROOM, ped, &out.room_key);
+    Vec3 at{};
+    if (Invoke<void>(native::GET_CHAR_COORDINATES, ped, &at.x, &at.y, &at.z)) {
+        Invoke<void>(native::GET_INTERIOR_AT_COORDS, at.x, at.y, at.z, &out.interior_at);
+    }
+    return out;
+}
+
+void RageGameBridge::FixTestPlayerRoom(uint32_t now) {
+    if (now < test_player_.next_room_check_ms) return;
+    test_player_.next_room_check_ms = now + kRoomCheckMs;
+    const auto his = ReadRoom(test_player_.handle);
+    const auto mine = ReadRoom(local_ped_);
+    if (his.interior != test_player_.room.interior || his.room_key != test_player_.room.room_key ||
+        his.interior_at != test_player_.room.interior_at) {
+        test_player_.room = his;
+        char text[200]{};
+        std::snprintf(text, sizeof(text), "Test player: room 0x%08X of interior %d, interior at his position %d; me: room 0x%08X of %d.",
+                      his.room_key, his.interior, his.interior_at, mine.room_key, mine.interior);
+        common::logging::LogInfo(text);
+    }
+    if (his.room_key || !mine.room_key || !his.interior_at || his.interior_at != mine.interior_at) {
+        test_player_.no_room_since_ms = 0;
+        return;
+    }
+    if (!test_player_.no_room_since_ms) test_player_.no_room_since_ms = std::max<uint32_t>(1, now);
+    if (now - test_player_.no_room_since_ms < kRoomMissingMs) return;
+    test_player_.no_room_since_ms = 0;
+    Invoke<void>(native::SET_ROOM_FOR_CHAR_BY_KEY, test_player_.handle, mine.room_key);
+    common::logging::LogWarn("Test player: he was in my interior without a room (not drawn); put in my room.");
+}
+
 void RageGameBridge::TickTestPlayer(uint32_t now) {
     if (test_player_.remove_ms && now >= test_player_.remove_ms) DeleteTestPlayer();
     if (!test_player_.handle) return;
@@ -888,6 +930,7 @@ void RageGameBridge::TickTestPlayer(uint32_t now) {
         std::hypot(here.x - there.x, here.y - there.y) > kTestPlayerMaxDistance) {
         return EndTestPlayer("too far from you: the ground is not loaded there");
     }
+    if (local_ped_) FixTestPlayerRoom(now);
     PadFrame local{};
     if (player_peds::ReadLocalPad(local)) test_player_.controls.Push(now, local);
     if (const auto due = test_player_.controls.Next(now)) {
@@ -994,7 +1037,13 @@ std::string RageGameBridge::DescribePed(const char* label, int32_t ped, const Pe
                   "health %u, armour %u, weapon %u\n",
                   label, at.x, at.y, at.z, timeline::Compass(heading), heading, std::hypot(velocity.x, velocity.y),
                   second.max_speed, timeline::DescribeStates(second.states).c_str(), health, armour, weapon);
-    return text;
+    const auto room = ReadRoom(ped);
+    char place[200]{};
+    std::snprintf(place, sizeof(place), "           place: %s (room 0x%08X of interior %d, interior at position %d) | %s, %s\n",
+                  room.room_key ? "indoors" : "outside", room.room_key, room.interior, room.interior_at,
+                  Invoke<bool>(native::IS_CHAR_VISIBLE, ped).value_or(false) ? "visible" : "HIDDEN",
+                  Invoke<bool>(native::IS_CHAR_ON_SCREEN, ped).value_or(false) ? "on screen" : "off screen");
+    return std::string(text) + place;
 }
 
 std::string RageGameBridge::TakeTimelineSecond() {
