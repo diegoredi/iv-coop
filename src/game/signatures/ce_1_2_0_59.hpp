@@ -65,6 +65,51 @@ std::optional<PhysicsAddresses> ResolvePhysicsAddresses(
 ScriptThread* FindLiveScriptThread(const ScriptThreadArray* threads) noexcept;
 // Name of the most recently started live script thread (missions are started as new threads).
 std::string NewestScriptThreadName(const ScriptThreadArray* threads);
+
+// ---- Game players (partners as real player peds) ---------------------------------------------
+// Derived from the CREATE_PLAYER handler (whose CE implementation only creates the local player)
+// and the GET_POSITION_OF_ANALOGUE_STICKS handler. Background and addresses for orientation:
+// RESEARCH_player_peds_ce_1_2_0_59.md next to this file.
+struct PlayerAddresses {
+    uintptr_t get_model_index = 0;   // int __cdecl (const char* model_name)
+    const char* player_model = nullptr; // the protagonist's model name ("player")
+    uintptr_t find_player_ped = 0;   // CPlayerPed* __cdecl () - the local player's ped
+    uintptr_t create_player = 0;     // CPlayerPed* __cdecl (const uint8_t data[2], int index, int model, int flag)
+    uintptr_t remove_player = 0;     // void __cdecl (int index)
+    uintptr_t setup_intelligence = 0; // void __thiscall CPed::(uint8_t kind) - 2 for players
+    uintptr_t place_player = 0;      // bool __cdecl (CPlayerPed*, const float position[3])
+    void** players = nullptr;        // CPlayerInfo* players[kMaxGamePlayers]
+    int32_t* local_index = nullptr;  // index of the local player in `players`, -1 = none
+    size_t info_ped_offset = 0;      // CPlayerInfo -> CPlayerPed*
+    uint8_t* pad = nullptr;          // the player's CPad (pad 0)
+    size_t pad_size = 0;
+};
+inline constexpr int kMaxGamePlayers = 32;
+
+std::optional<PlayerAddresses> ResolvePlayerAddresses(
+    uintptr_t create_player_handler, uintptr_t analog_sticks_handler,
+    const uint8_t* image, size_t image_size, const uint8_t* code, size_t code_size
+);
+
+// CPlayerPed::ProcessInput, read from a live player ped's vtable (slot +0x74, as in IV-Network's 1.0.7.0
+// hook). It skips all input while the ped's two "network clone" bytes are both set.
+struct PlayerInputAddresses {
+    uintptr_t* vtable_slot = nullptr;
+    uintptr_t process_input = 0;     // void __thiscall CPlayerPed::ProcessInput()
+    size_t clone_flags_offset = 0;   // two bytes in CPlayerPed
+};
+std::optional<PlayerInputAddresses> ResolvePlayerInput(
+    const void* player_ped, const uint8_t* image, size_t image_size, const uint8_t* code, size_t code_size
+);
 #endif
+
+// CPad layout (same as IV-Network's 1.0.7.0 IPad, size checked against the executable's pad loop):
+// 5 pad configs, then one 16-byte entry per control: +6 current value, +7 previous value.
+inline constexpr size_t kPadControlsOffset = 0x2698;
+inline constexpr size_t kPadControlStride = 16;
+inline constexpr size_t kPadControlCount = 187;
+inline constexpr size_t kPadCurrentValue = 6;
+inline constexpr size_t kPadPreviousValue = 7;
+inline constexpr size_t kPadExpectedSize = 0x3A84;
 
 } // namespace ivcoop::game::signatures

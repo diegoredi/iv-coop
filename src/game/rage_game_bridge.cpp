@@ -2,6 +2,7 @@
 
 #include "common/logging/log.hpp"
 
+#include "game/player_peds.hpp"
 #include "game/rage_runtime.hpp"
 #include "game/replica_motion.hpp"
 #include "game/skin_voices.hpp"
@@ -10,6 +11,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cfloat>
 #include <cmath>
@@ -174,6 +176,17 @@ void UpdateReplicaVehicleExtras(int32_t handle, VehicleClass kind, const Vec3& s
     }
 }
 
+// Partner vehicles over the current second, for the timeline (BlendReplicaCar records, TakeTimelineSecond reports).
+struct CarSecond {
+    uint32_t frames = 0;
+    uint32_t teleports = 0;
+    float gap = 0.0f;
+    float max_gap = 0.0f;
+    Vec3 said{};
+    float said_speed = 0.0f;
+};
+std::unordered_map<int32_t, CarSecond> g_car_seconds;
+
 bool BlendReplicaCar(int32_t handle, const Vec3& pos, const common::Quat& rot, const Vec3& speed, bool airborne,
                      bool place_on_ground, bool full_orientation) {
     if (!rage::HasEnginePhysics()) return false;
@@ -197,6 +210,14 @@ bool BlendReplicaCar(int32_t handle, const Vec3& pos, const common::Quat& rot, c
         blend.teleport = true;
         gaps[handle] = {};
     }
+    if (g_car_seconds.size() > 256) g_car_seconds.clear();
+    auto& second = g_car_seconds[handle];
+    ++second.frames;
+    second.gap = gap;
+    second.max_gap = std::max(second.max_gap, gap);
+    second.said = pos;
+    second.said_speed = std::hypot(speed.x, speed.y);
+    if (blend.teleport) ++second.teleports;
     static std::unordered_map<int32_t, uint32_t> last_rotation_ms; // small orientation fixes at most 4x/s
     auto& last = last_rotation_ms[handle];
 
@@ -368,6 +389,7 @@ bool RageGameBridge::IsRespawning() const noexcept {
 }
 
 bool RageGameBridge::Refresh() {
+    NoteTimelineFrame();
     uint32_t now = game_time_ms_;
     if (Invoke<void>(native::GET_GAME_TIMER, &now)) {
         // The game timer starts again from zero when another episode or a save is loaded in the same game.
@@ -393,6 +415,7 @@ bool RageGameBridge::Refresh() {
     UpdateRespawnInventory(active);
     if (previous_ped && ((!new_ped && !IsRespawning()) || active != previous_episode)) {
         SetSharedVehicleCinematic(0);
+        if (test_player_.handle) EndTestPlayer("the world changed");
         // Handles from the previous world are no longer owned by this bridge.
         remote_peds_ = {};
         remote_seats_ = {};
@@ -415,6 +438,8 @@ bool RageGameBridge::Refresh() {
     local_car_ = CurrentCar(local_ped_);
     TickLocalSkin();
     ProtectLocalPassenger();
+    TickTestPlayer(game_time_ms_);
+    RecordTimelineFrame();
     if (!local_car_ && Invoke<bool>(native::IS_CHAR_GETTING_IN_TO_A_CAR, local_ped_).value_or(false)) {
         ReserveLocalVehicleEntry(true);
     }
@@ -531,10 +556,8 @@ bool RageGameBridge::SpawnRemotePed(common::PlayerId id, const std::string& mode
     const auto hash = Invoke<uint32_t>(native::GET_HASH_KEY, model.c_str()).value_or(0);
     if (!StreamModel(hash, native::IS_THIS_MODEL_A_PED)) return false;
     auto& ped = remote_peds_[id];
-    if (!(player_peds_ && SpawnPartnerAsPlayer(id, hash, pos))) {
-        constexpr int32_t civilian_male = 4;
-        Invoke<void>(native::CREATE_CHAR, civilian_male, hash, pos.x, pos.y, pos.z, &ped.handle, true);
-    }
+    constexpr int32_t civilian_male = 4;
+    Invoke<void>(native::CREATE_CHAR, civilian_male, hash, pos.x, pos.y, pos.z, &ped.handle, true);
     Invoke<void>(native::MARK_MODEL_AS_NO_LONGER_NEEDED, hash);
     if (!PedExists(ped.handle)) return false;
     Invoke<void>(native::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, ped.handle, true); // Block unsolicited AI events.
@@ -550,6 +573,10 @@ bool RageGameBridge::SpawnRemotePed(common::PlayerId id, const std::string& mode
 void RageGameBridge::UpdateRemotePed(common::PlayerId id, const Vec3& pos, const Vec3& speed,
                                     float heading, float pitch, uint16_t flags) {
     auto& ped = remote_peds_[id];
+    auto& heard = timeline_.partners[id];
+    heard.said = pos;
+    heard.said_flags = flags;
+    heard.heard = true;
     if (!PedExists(ped.handle)) return;
     if (CurrentCar(ped.handle)) {
         UpdateRemoteDriveBy(ped, heading, pitch, flags);
@@ -574,6 +601,9 @@ void RageGameBridge::UpdateRemotePed(common::PlayerId id, const Vec3& pos, const
 
     Vec3 current;
     if (!Invoke<void>(native::GET_CHAR_COORDINATES, ped.handle, &current.x, &current.y, &current.z)) return;
+    heard.max_gap = std::max(heard.max_gap, std::sqrt((pos.x - current.x) * (pos.x - current.x) +
+                                                      (pos.y - current.y) * (pos.y - current.y) +
+                                                      (pos.z - current.z) * (pos.z - current.z)));
     const bool in_vehicle = (flags & PlayerAnimFlag::InVehicle) != 0;
     const bool moving = (flags & PlayerAnimFlag::Moving) != 0 && !in_vehicle;
     const bool jumping = (flags & PlayerAnimFlag::Jumping) != 0 && !in_vehicle;
@@ -778,52 +808,274 @@ void RageGameBridge::ShowRemoteShot(RemotePed& ped, const Vec3& from, float head
     Invoke<void>(native::FIRE_PED_WEAPON, ped.handle, sky.x, sky.y, sky.z);
 }
 
-bool RageGameBridge::SpawnPartnerAsPlayer(common::PlayerId id, uint32_t model_hash, const Vec3& pos) {
-    auto& ped = remote_peds_[id];
-    int32_t player = created_players_[id];
-    if (player < 0) {
-        // Game player slots 1..3; slot 0 (the local player) is never touched.
-        const uint32_t slot = id < player_peds_local_id_ ? id + 1u : id;
-        if (slot == 0 || slot >= common::kMaxPlayers) return false;
-        player = -1;
-        Invoke<void>(native::CREATE_PLAYER, slot, pos.x, pos.y, pos.z, &player);
-        common::logging::LogInfo("Experimental player ped: CREATE_PLAYER(slot " + std::to_string(slot) + ") -> player " +
-                                 std::to_string(player) + ".");
-        if (player <= 0 || player == player_index_) {
-            common::logging::LogWarn("Experimental player ped: CREATE_PLAYER failed; using NPC peds again.");
-            player_peds_ = false;
-            return false;
-        }
-        created_players_[id] = player;
+namespace {
+constexpr int kTestPlayerSlot = 1;
+constexpr uint32_t kTestPlayerLifetimeMs = 120000;
+} // namespace
+
+bool RageGameBridge::SetTestPlayer(bool enabled) {
+    if (!enabled) {
+        if (test_player_.handle) EndTestPlayer("switched off");
+        return true;
     }
-    // A new model re-creates the player's ped, so fetch the handle afterwards.
-    Invoke<void>(native::CHANGE_PLAYER_MODEL, player, model_hash);
-    int32_t handle = 0;
-    Invoke<void>(native::GET_PLAYER_CHAR, player, &handle);
-    if (!PedExists(handle)) {
-        common::logging::LogWarn("Experimental player ped: player " + std::to_string(player) + " has no ped; using NPC peds again.");
-        player_peds_ = false;
+    if (test_player_.handle) return true;
+    if (!local_ped_ || local_car_ || IsRespawning()) {
+        common::logging::LogWarn("Test player: needs the local player on foot.");
         return false;
     }
-    Invoke<void>(native::SET_PLAYER_CONTROL, player, false); // no local input; our movement tasks drive it
-    Invoke<void>(native::FREEZE_CHAR_POSITION, handle, false);
-    Invoke<void>(native::SET_CHAR_COLLISION, handle, true);
-    Invoke<void>(native::SET_CHAR_VISIBLE, handle, true);
-    Invoke<void>(native::SET_CHAR_COORDINATES, handle, pos.x, pos.y, pos.z);
-    ped.handle = handle;
-    ped.player_index = player;
-    hidden_player_peds_[id] = 0;
-    common::logging::LogInfo("Experimental player ped: partner " + std::to_string(id + 1) + " is game player " +
-                             std::to_string(player) + ".");
+    if (!player_peds::Available()) {
+        common::logging::LogWarn("Test player: " + (player_peds::LastError().empty() ? std::string("engine not ready yet.")
+                                                                                     : player_peds::LastError()));
+        return false;
+    }
+    Vec3 here{};
+    float degrees = 0.0f;
+    if (!Invoke<void>(native::GET_CHAR_COORDINATES, local_ped_, &here.x, &here.y, &here.z) ||
+        !Invoke<void>(native::GET_CHAR_HEADING, local_ped_, &degrees)) {
+        return false;
+    }
+    // Two metres to the local player's right (GTA IV heading: 0 = north, counter-clockwise).
+    const float heading = degrees * std::numbers::pi_v<float> / 180.0f;
+    const Vec3 at{here.x + std::cos(heading) * 2.0f, here.y + std::sin(heading) * 2.0f, here.z};
+    const int32_t handle = player_peds::Create(kTestPlayerSlot, at);
+    if (!handle || !PedExists(handle)) {
+        common::logging::LogWarn("Test player: could not be created. " + player_peds::LastError());
+        if (handle) player_peds::Remove(kTestPlayerSlot);
+        return false;
+    }
+    test_player_.handle = handle;
+    test_player_.until_ms = game_time_ms_ + kTestPlayerLifetimeMs;
+    test_player_.next_report_ms = game_time_ms_ + 5000;
+    test_player_.controls.Clear();
+    Invoke<void>(native::SET_CHAR_HEADING, handle, degrees);
+    common::logging::LogInfo("Test player: game player " + std::to_string(kTestPlayerSlot) +
+                             " repeats your controls 1 s later for 2 minutes. Do not save the game while it exists.");
     return true;
 }
 
-void RageGameBridge::SetExperimentalPlayerPeds(bool enabled, common::PlayerId local_player_id) {
-    if (enabled == player_peds_ && local_player_id == player_peds_local_id_) return;
-    player_peds_ = enabled;
-    player_peds_local_id_ = local_player_id;
-    common::logging::LogInfo(enabled ? "Experimental: partners as player peds (CREATE_PLAYER)." : "Partners as NPC peds.");
-    for (common::PlayerId id = 0; id < common::kMaxPlayers; ++id) DespawnRemotePed(id); // respawn in the new mode
+void RageGameBridge::EndTestPlayer(const char* why) {
+    common::logging::LogInfo(std::string("Test player: removed (") + why + "); " +
+                             std::to_string(player_peds::InputCalls(kTestPlayerSlot)) + " input frames played.");
+    player_peds::Remove(kTestPlayerSlot);
+    test_player_ = {};
+}
+
+void RageGameBridge::TickTestPlayer(uint32_t now) {
+    if (!test_player_.handle) return;
+    if (player_peds::Broken()) return EndTestPlayer("engine fault, see above");
+    if (!player_peds::Exists(kTestPlayerSlot) || !PedExists(test_player_.handle)) return EndTestPlayer("gone from the game");
+    if (now >= test_player_.until_ms) return EndTestPlayer("2 minutes are up");
+    PadFrame local{};
+    if (player_peds::ReadLocalPad(local)) test_player_.controls.Push(now, local);
+    if (const auto due = test_player_.controls.Next(now)) {
+        player_peds::SetPad(kTestPlayerSlot, *due);
+        timeline_.test_pad.Add(*due);
+    }
+    if (now >= test_player_.next_report_ms) {
+        test_player_.next_report_ms = now + 5000;
+        Vec3 at{};
+        Invoke<void>(native::GET_CHAR_COORDINATES, test_player_.handle, &at.x, &at.y, &at.z);
+        char text[200]{};
+        std::snprintf(text, sizeof(text), "Test player: %u input frames played so far, at (%.1f, %.1f, %.1f).",
+                      static_cast<unsigned>(player_peds::InputCalls(kTestPlayerSlot)), at.x, at.y, at.z);
+        common::logging::LogInfo(text);
+    }
+}
+
+// ---- Second-by-second timeline ----------------------------------------------------------------
+
+namespace {
+uint64_t SteadyMs() {
+    using namespace std::chrono;
+    return static_cast<uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+float Distance(const Vec3& a, const Vec3& b) {
+    return std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
+}
+} // namespace
+
+void RageGameBridge::NoteTimelineFrame() {
+    const uint64_t now = SteadyMs();
+    if (timeline_.last_frame_ms != 0 && now >= timeline_.last_frame_ms) {
+        const auto ms = static_cast<uint32_t>(std::min<uint64_t>(now - timeline_.last_frame_ms, 600000));
+        timeline_.fastest_ms = std::min(timeline_.fastest_ms, ms);
+        timeline_.slowest_ms = std::max(timeline_.slowest_ms, ms);
+    }
+    timeline_.last_frame_ms = now;
+    ++timeline_.frames;
+}
+
+uint32_t RageGameBridge::ReadPedStates(int32_t ped, float& speed) const {
+    using namespace timeline;
+    speed = 0.0f;
+    Vec3 velocity{};
+    if (Invoke<void>(native::GET_CHAR_VELOCITY, ped, &velocity.x, &velocity.y, &velocity.z)) {
+        speed = std::hypot(velocity.x, velocity.y);
+    }
+    if (Invoke<bool>(native::IS_CHAR_DEAD, ped).value_or(false)) return Dead;
+    uint32_t states = 0;
+    if (Invoke<bool>(native::IS_CHAR_INJURED, ped).value_or(false)) states |= Injured;
+    if (Invoke<bool>(native::IS_CHAR_SHOOTING, ped).value_or(false)) states |= Shooting;
+    if (CurrentCar(ped)) return states | InCar;
+    if (speed > 0.25f) states |= Moving;
+    if (speed > 4.5f) states |= Running;
+    const auto check = [&](uint32_t hash, uint32_t bit) {
+        if (Invoke<bool>(hash, ped).value_or(false)) states |= bit;
+    };
+    check(native::IS_CHAR_GETTING_IN_TO_A_CAR, GettingIn);
+    check(native::IS_CHAR_IN_AIR, InAir);
+    check(native::IS_PED_CLIMBING, Climbing);
+    check(native::IS_PED_RAGDOLL, Ragdoll);
+    check(native::IS_CHAR_GETTING_UP, GettingUp);
+    check(native::IS_PED_IN_COVER, Cover);
+    check(native::IS_CHAR_DUCKING, Ducking);
+    check(native::IS_CHAR_SWIMMING, Swimming);
+    check(native::IS_CHAR_IN_MELEE_COMBAT, Melee);
+    check(native::IS_PED_JACKING, Jacking);
+    return states;
+}
+
+void RageGameBridge::RecordTimelineFrame() {
+    PadFrame pad{};
+    if (player_peds::Available() && player_peds::ReadLocalPad(pad)) timeline_.local_pad.Add(pad);
+    const auto note = [this](PedSecond& second, int32_t ped) {
+        if (!PedExists(ped)) return;
+        float speed = 0.0f;
+        second.states |= ReadPedStates(ped, speed);
+        second.max_speed = std::max(second.max_speed, speed);
+        ++second.frames;
+    };
+    note(timeline_.local, local_ped_);
+    if (test_player_.handle) note(timeline_.test, test_player_.handle);
+    for (size_t id = 0; id < remote_peds_.size(); ++id) {
+        if (remote_peds_[id].handle) note(timeline_.partners[id], remote_peds_[id].handle);
+    }
+}
+
+std::string RageGameBridge::DescribePed(const char* label, int32_t ped, const PedSecond& second) const {
+    Vec3 at{};
+    float heading = 0.0f;
+    if (!PedExists(ped) || !Invoke<void>(native::GET_CHAR_COORDINATES, ped, &at.x, &at.y, &at.z)) {
+        return std::string("  ") + label + ": no character\n";
+    }
+    Invoke<void>(native::GET_CHAR_HEADING, ped, &heading);
+    Vec3 velocity{};
+    Invoke<void>(native::GET_CHAR_VELOCITY, ped, &velocity.x, &velocity.y, &velocity.z);
+    uint32_t health = 0, armour = 0, weapon = 0;
+    Invoke<void>(native::GET_CHAR_HEALTH, ped, &health);
+    Invoke<void>(native::GET_CHAR_ARMOUR, ped, &armour);
+    Invoke<bool>(native::GET_CURRENT_CHAR_WEAPON, ped, &weapon);
+    char text[512]{};
+    std::snprintf(text, sizeof(text),
+                  "  %-8s at (%.1f, %.1f, %.1f) facing %s (%.0f deg) | speed %.1f m/s, max %.1f | seen: %s | "
+                  "health %u, armour %u, weapon %u\n",
+                  label, at.x, at.y, at.z, timeline::Compass(heading), heading, std::hypot(velocity.x, velocity.y),
+                  second.max_speed, timeline::DescribeStates(second.states).c_str(), health, armour, weapon);
+    return text;
+}
+
+std::string RageGameBridge::TakeTimelineSecond() {
+    std::string out;
+    char line[640]{};
+    if (timeline_.frames == 0) {
+        out += "  no game frames this second\n";
+    } else if (timeline_.fastest_ms == UINT32_MAX) {
+        std::snprintf(line, sizeof(line), "  frames %u\n", timeline_.frames);
+        out += line;
+    } else {
+        std::snprintf(line, sizeof(line), "  frames %u (fastest %u ms, slowest %u ms)\n", timeline_.frames,
+                      timeline_.fastest_ms, timeline_.slowest_ms);
+        out += line;
+    }
+    if (!local_ped_) {
+        out += "  no local player (loading, respawning, a cutscene starting or between episodes)\n";
+    } else {
+        const bool paused = Invoke<bool>(native::IS_PAUSE_MENU_ACTIVE).value_or(false);
+        const bool faded = Invoke<bool>(native::IS_SCREEN_FADED_OUT).value_or(false);
+        const bool mission = Invoke<bool>(native::GET_MISSION_FLAG).value_or(false);
+        const bool control = player_index_ >= 0 && Invoke<bool>(native::IS_PLAYER_CONTROL_ON, player_index_).value_or(false);
+        uint32_t wanted = 0;
+        if (player_index_ >= 0) Invoke<void>(native::STORE_WANTED_LEVEL, player_index_, &wanted);
+        int32_t cam = 0;
+        float pitch = 0.0f, roll = 0.0f, yaw = 0.0f;
+        Invoke<void>(native::GET_GAME_CAM, &cam);
+        const bool have_cam = cam && Invoke<void>(native::GET_CAM_ROT, cam, &pitch, &roll, &yaw);
+        const std::string script = mission ? rage::NewestScriptName() : std::string();
+        std::snprintf(line, sizeof(line),
+                      "  game: episode %s | mission %s%s%s | player control %s | wanted %u | camera facing %s%s%s\n",
+                      std::string(common::EpisodeCode(episode_guard_.ActiveEpisode())).c_str(), mission ? "on" : "off",
+                      script.empty() ? "" : ", newest script ", script.c_str(), control ? "on" : "OFF", wanted,
+                      have_cam ? timeline::Compass(yaw) : "?", paused ? " | PAUSE MENU" : "",
+                      faded ? " | screen faded out" : "");
+        out += line;
+        out += DescribePed("me", local_ped_, timeline_.local);
+        if (local_car_) {
+            uint32_t model = 0;
+            Invoke<void>(native::GET_CAR_MODEL, local_car_, &model);
+            Vec3 velocity{};
+            ReadCarWorldVelocity(local_car_, velocity);
+            std::snprintf(line, sizeof(line), "           my vehicle: model 0x%08X, %.1f m/s\n", model,
+                          std::hypot(velocity.x, velocity.y));
+            out += line;
+        }
+        out += "           pressed: " + timeline::DescribePad(timeline_.local_pad) + "\n";
+        if (test_player_.handle) {
+            out += DescribePed("test", test_player_.handle, timeline_.test);
+            Vec3 me{}, test{};
+            Invoke<void>(native::GET_CHAR_COORDINATES, local_ped_, &me.x, &me.y, &me.z);
+            Invoke<void>(native::GET_CHAR_COORDINATES, test_player_.handle, &test.x, &test.y, &test.z);
+            const uint32_t inputs = player_peds::InputCalls(kTestPlayerSlot);
+            std::snprintf(line, sizeof(line), "           %.1f m from me | the game read its input %u times | played to it: ",
+                          Distance(me, test), inputs >= timeline_.test_inputs_seen ? inputs - timeline_.test_inputs_seen : inputs);
+            out += line;
+            out += timeline::DescribePad(timeline_.test_pad) + "\n";
+        }
+        for (size_t id = 0; id < remote_peds_.size(); ++id) {
+            const auto& heard = timeline_.partners[id];
+            const int32_t handle = remote_peds_[id].handle;
+            if (!handle && !heard.heard) continue;
+            char label[16]{};
+            std::snprintf(label, sizeof(label), "p%zu copy", id + 1);
+            out += DescribePed(label, handle, heard);
+            if (heard.heard) {
+                Vec3 shown{};
+                char gap_now[32] = "-";
+                if (PedExists(handle) && Invoke<void>(native::GET_CHAR_COORDINATES, handle, &shown.x, &shown.y, &shown.z)) {
+                    std::snprintf(gap_now, sizeof(gap_now), "%.1f m", Distance(shown, heard.said));
+                }
+                std::snprintf(line, sizeof(line), "           partner said: at (%.1f, %.1f, %.1f), %s | gap now %s, max %.1f m\n",
+                              heard.said.x, heard.said.y, heard.said.z, timeline::DescribeSentFlags(heard.said_flags).c_str(),
+                              gap_now, heard.max_gap);
+                out += line;
+            }
+        }
+        for (const auto& [net_id, vehicle] : vehicles_) {
+            if (!vehicle.replica || !CarExists(vehicle.handle)) continue;
+            Vec3 at{}, velocity{};
+            Invoke<void>(native::GET_CAR_COORDINATES, vehicle.handle, &at.x, &at.y, &at.z);
+            ReadCarWorldVelocity(vehicle.handle, velocity);
+            const auto it = g_car_seconds.find(vehicle.handle);
+            if (it == g_car_seconds.end()) {
+                std::snprintf(line, sizeof(line), "  car %u copy at (%.1f, %.1f, %.1f), %.1f m/s | no driver input this second\n",
+                              static_cast<unsigned>(net_id), at.x, at.y, at.z, std::hypot(velocity.x, velocity.y));
+            } else {
+                const auto& car = it->second;
+                std::snprintf(line, sizeof(line),
+                              "  car %u copy at (%.1f, %.1f, %.1f), %.1f m/s | driver said (%.1f, %.1f, %.1f), %.1f m/s | "
+                              "gap now %.1f m, max %.1f m | %u teleports\n",
+                              static_cast<unsigned>(net_id), at.x, at.y, at.z, std::hypot(velocity.x, velocity.y), car.said.x,
+                              car.said.y, car.said.z, car.said_speed, Distance(at, car.said), car.max_gap, car.teleports);
+            }
+            out += line;
+        }
+    }
+    g_car_seconds.clear();
+    const uint64_t last_frame = timeline_.last_frame_ms;
+    const uint32_t inputs = player_peds::InputCalls(kTestPlayerSlot);
+    timeline_ = {};
+    timeline_.last_frame_ms = last_frame;
+    timeline_.test_inputs_seen = inputs;
+    return out;
 }
 
 void RageGameBridge::DespawnRemotePed(common::PlayerId id) {
@@ -831,15 +1083,7 @@ void RageGameBridge::DespawnRemotePed(common::PlayerId id) {
     if (ped.blip && Invoke<bool>(native::DOES_BLIP_EXIST, ped.blip).value_or(false)) {
         Invoke<void>(native::REMOVE_BLIP, ped.blip);
     }
-    if (ped.player_index >= 0) {
-        // A game player cannot be deleted: hide it until this partner needs it again.
-        if (PedExists(ped.handle)) {
-            Invoke<void>(native::SET_CHAR_VISIBLE, ped.handle, false);
-            Invoke<void>(native::SET_CHAR_COLLISION, ped.handle, false);
-            Invoke<void>(native::FREEZE_CHAR_POSITION, ped.handle, true);
-            hidden_player_peds_[id] = ped.handle;
-        }
-    } else if (PedExists(ped.handle)) {
+    if (PedExists(ped.handle)) {
         Invoke<void>(native::DELETE_CHAR, &ped.handle);
     }
     ped = {};
@@ -1555,7 +1799,7 @@ bool RageGameBridge::IsPlayerOwnedCar(int32_t car) const {
 
 bool RageGameBridge::IsPlayerPed(int32_t ped) const {
     if (ped == local_ped_) return true;
-    if (ped && std::ranges::find(hidden_player_peds_, ped) != hidden_player_peds_.end()) return true;
+    if (ped && ped == test_player_.handle) return true;
     return std::ranges::any_of(remote_peds_, [ped](const auto& remote) { return remote.handle == ped; });
 }
 
@@ -2818,6 +3062,7 @@ void RageGameBridge::RestartGameClock(uint32_t now) {
     voice_changed_ = false;
     female_pain_ = false;
     game_time_ms_ = now;
+    if (test_player_.handle) EndTestPlayer("a game was loaded");
     RefreshInvincibility();
 }
 

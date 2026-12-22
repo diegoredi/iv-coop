@@ -29,7 +29,7 @@ struct MenuF9State {
     std::string error_key;
     std::string player_name = "Player";
     std::string invite_code;
-    bool experimental_player_peds = false; // local option: partners as CREATE_PLAYER player peds
+    bool test_player = false; // prototype: a real game player repeating the local controls
     std::string relay_key; // status.relay_* while hosting through the relay
     std::string steam_key; // status.steam_* / error.steam_lobby while hosting with Steam
     bool can_reconnect = false;

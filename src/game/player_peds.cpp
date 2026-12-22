@@ -1,0 +1,276 @@
+#include "game/player_peds.hpp"
+
+#include "common/logging/log.hpp"
+#include "game/rage_runtime.hpp"
+#include "game/signatures/ce_1_2_0_59.hpp"
+#include "game/signatures/native_ids.hpp"
+
+#include <windows.h>
+
+#include <array>
+#include <cstdio>
+#include <cstring>
+
+namespace ivcoop::game::player_peds {
+namespace {
+
+namespace sig = signatures;
+
+using GetModelIndexFn = int(__cdecl*)(const char*);
+using FindPlayerPedFn = void*(__cdecl*)();
+using CreatePlayerFn = void*(__cdecl*)(const uint8_t*, int, int, int);
+using RemovePlayerFn = void(__cdecl*)(int);
+using PlacePlayerFn = bool(__cdecl*)(void*, const float*);
+// __thiscall emulated with __fastcall: `this` in ECX, EDX unused, stack arguments cleaned by the callee.
+using SetupIntelligenceFn = void(__fastcall*)(void*, void*, uint32_t);
+using ProcessInputFn = void(__fastcall*)(void*, void*);
+
+sig::PlayerAddresses g_addr;
+sig::PlayerInputAddresses g_input;
+int g_state = 0; // 0 = not resolved yet, 1 = ready, -1 = unavailable or broken
+bool g_hooked = false;
+std::string g_error;
+
+struct Slot {
+    void* ped = nullptr;
+    void* info = nullptr;
+    PadFrame current{};
+    PadFrame previous{};
+    bool has_pad = false;
+    uint32_t calls = 0;
+};
+std::array<Slot, sig::kMaxGamePlayers> g_slots{};
+uint8_t g_saved_pad[0x4000];
+
+void Fail(const char* what, DWORD code) {
+    char text[200]{};
+    std::snprintf(text, sizeof(text), "Player peds: %s faulted (exception 0x%08lX); the prototype is off for this game.",
+                  what, static_cast<unsigned long>(code));
+    g_error = text;
+    g_state = -1;
+    common::logging::LogError(text);
+}
+
+// ---- Engine calls, SEH-guarded (no C++ objects in these functions) ---------------------------
+
+void* FindPlayerPedGuarded(uintptr_t find, DWORD* fault) noexcept {
+    __try {
+        return reinterpret_cast<FindPlayerPedFn>(find)();
+    } __except (*fault = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+void* CreateGuarded(const sig::PlayerAddresses* a, int slot, const float* position, size_t clone_flags,
+                    DWORD* fault) noexcept {
+    __try {
+        const int model = reinterpret_cast<GetModelIndexFn>(a->get_model_index)(a->player_model);
+        // data[0] == 0 with data[1] != 0 would make this slot the local player (CreatePlayer writes the
+        // local index): both set = a network player, as IV-Network created remote players.
+        const uint8_t data[2] = {1, 1};
+        void* const ped = reinterpret_cast<CreatePlayerFn>(a->create_player)(data, slot, model, 1);
+        if (!ped) return nullptr;
+        reinterpret_cast<SetupIntelligenceFn>(a->setup_intelligence)(ped, nullptr, 2);
+        reinterpret_cast<PlacePlayerFn>(a->place_player)(ped, position);
+        // Both "network clone" bytes set make ProcessInput ignore the pad; clear the first, as for the local player.
+        static_cast<uint8_t*>(ped)[clone_flags] = 0;
+        return ped;
+    } __except (*fault = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+bool RemoveGuarded(uintptr_t remove, int slot, DWORD* fault) noexcept {
+    __try {
+        reinterpret_cast<RemovePlayerFn>(remove)(slot);
+        return true;
+    } __except (*fault = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// IV-Network's context switch: during the remote player's ProcessInput the global pad holds its controls
+// and the local player's slot holds its CPlayerInfo, so everything the game reads as "the player's input"
+// is the remote player's. Both are put back afterwards, also when the call faults.
+bool SwitchAndProcessGuarded(uintptr_t process_input, void* ped, uint8_t* pad, size_t pad_size, uint8_t* saved,
+                             const uint8_t* current, const uint8_t* previous, void** players, const int32_t* local_index,
+                             void* info, DWORD* fault) noexcept {
+    const int32_t local = *local_index;
+    void* local_info = nullptr;
+    bool pad_saved = false;
+    bool swapped = false;
+    __try {
+        std::memcpy(saved, pad, pad_size);
+        pad_saved = true;
+        for (size_t i = 0; i < sig::kPadControlCount; ++i) {
+            uint8_t* const control = pad + sig::kPadControlsOffset + i * sig::kPadControlStride;
+            control[sig::kPadCurrentValue] = current[i];
+            control[sig::kPadPreviousValue] = previous[i];
+        }
+        if (local >= 0 && local < sig::kMaxGamePlayers) {
+            local_info = players[local];
+            players[local] = info;
+            swapped = true;
+        }
+        reinterpret_cast<ProcessInputFn>(process_input)(ped, nullptr);
+        if (swapped) players[local] = local_info;
+        std::memcpy(pad, saved, pad_size);
+        return true;
+    } __except (*fault = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+        if (swapped) players[local] = local_info;
+        if (pad_saved) std::memcpy(pad, saved, pad_size);
+        return false;
+    }
+}
+
+void __fastcall ProcessInputHook(void* ped, void* edx) {
+    Slot* slot = nullptr;
+    for (int i = 1; i < sig::kMaxGamePlayers && ped; ++i) {
+        if (g_slots[i].ped == ped) {
+            slot = &g_slots[i];
+            break;
+        }
+    }
+    if (!slot) {
+        reinterpret_cast<ProcessInputFn>(g_input.process_input)(ped, edx); // the local player and anyone else
+        return;
+    }
+    // A slot without controls yet (or after a fault) stands still: its ProcessInput would read the local pad.
+    if (g_state != 1 || !slot->has_pad) return;
+    ++slot->calls;
+    DWORD fault = 0;
+    if (!SwitchAndProcessGuarded(g_input.process_input, ped, g_addr.pad, g_addr.pad_size, g_saved_pad,
+                                 slot->current.data(), slot->previous.data(), g_addr.players, g_addr.local_index,
+                                 slot->info, &fault)) {
+        Fail("CPlayerPed::ProcessInput (remote player)", fault);
+    }
+    slot->previous = slot->current;
+}
+
+bool InstallHook() {
+    if (g_hooked) return true;
+    DWORD old = 0;
+    if (!VirtualProtect(g_input.vtable_slot, sizeof(uintptr_t), PAGE_READWRITE, &old)) return false;
+    *g_input.vtable_slot = reinterpret_cast<uintptr_t>(&ProcessInputHook);
+    DWORD ignored = 0;
+    VirtualProtect(g_input.vtable_slot, sizeof(uintptr_t), old, &ignored);
+    FlushInstructionCache(GetCurrentProcess(), g_input.vtable_slot, sizeof(uintptr_t));
+    g_hooked = true;
+    common::logging::LogInfo("Player peds: CPlayerPed::ProcessInput hooked (input context switch).");
+    return true;
+}
+
+} // namespace
+
+bool Available() {
+    if (g_state != 0) return g_state > 0;
+    const auto image = rage::MainImage();
+    const auto create = rage::NativeHandlerAddress(native::CREATE_PLAYER);
+    const auto sticks = rage::NativeHandlerAddress(native::GET_POSITION_OF_ANALOGUE_STICKS);
+    if (!image.code || !create || !sticks) return false; // not on the script thread yet: try again later
+    // Scanned once (it reads the whole code section); only the live-ped part below is retried while loading.
+    static const auto resolved = sig::ResolvePlayerAddresses(create, sticks, image.base, image.size, image.code, image.code_size);
+    if (!resolved) {
+        g_state = -1;
+        g_error = "Player peds: this GTAIV.exe does not match the expected CreatePlayer/pad code; prototype off.";
+        common::logging::LogWarn(g_error);
+        return false;
+    }
+    DWORD fault = 0;
+    void* const local = FindPlayerPedGuarded(resolved->find_player_ped, &fault);
+    if (fault) {
+        Fail("FindPlayerPed", fault);
+        return false;
+    }
+    if (!local) return false; // no player yet (loading): try again later
+    const auto input = sig::ResolvePlayerInput(local, image.base, image.size, image.code, image.code_size);
+    if (!input) {
+        g_state = -1;
+        g_error = "Player peds: CPlayerPed::ProcessInput not recognized in this GTAIV.exe; prototype off.";
+        common::logging::LogWarn(g_error);
+        return false;
+    }
+    g_addr = *resolved;
+    g_input = *input;
+    g_state = 1;
+    char text[200]{};
+    std::snprintf(text, sizeof(text),
+                  "Player peds ready: %d game player slots, pad %u bytes, ProcessInput clone flags at +0x%X.",
+                  sig::kMaxGamePlayers, static_cast<unsigned>(g_addr.pad_size), static_cast<unsigned>(g_input.clone_flags_offset));
+    common::logging::LogInfo(text);
+    return true;
+}
+
+int32_t Create(int slot, const common::Vec3& position) {
+    if (slot < 1 || slot >= sig::kMaxGamePlayers || !Available()) return 0;
+    if (*g_addr.local_index == slot) return 0; // never the local player's slot
+    alignas(16) const float where[4] = {position.x, position.y, position.z, 0.0f}; // the game passes an aligned vector
+    DWORD fault = 0;
+    void* const ped = CreateGuarded(&g_addr, slot, where, g_input.clone_flags_offset, &fault);
+    if (!ped) {
+        if (fault) Fail("CreatePlayer", fault);
+        else g_error = "Player peds: CreatePlayer returned no ped.";
+        return 0;
+    }
+    g_slots[slot] = Slot{};
+    g_slots[slot].ped = ped;
+    g_slots[slot].info = g_addr.players[slot];
+    if (!InstallHook()) {
+        Remove(slot); // without the hook it would read the local player's controls
+        g_error = "Player peds: could not hook ProcessInput.";
+        return 0;
+    }
+    int32_t handle = 0;
+    rage::Invoke<void>(native::GET_PLAYER_CHAR, slot, &handle);
+    if (!handle) {
+        Remove(slot);
+        g_error = "Player peds: the new game player has no script handle (GET_PLAYER_CHAR).";
+        return 0;
+    }
+    char text[160]{};
+    std::snprintf(text, sizeof(text), "Player peds: game player %d created (ped handle %ld).", slot, static_cast<long>(handle));
+    common::logging::LogInfo(text);
+    return handle;
+}
+
+void Remove(int slot) {
+    if (slot < 1 || slot >= sig::kMaxGamePlayers || !g_slots[slot].ped) return;
+    void* const info = g_slots[slot].info;
+    g_slots[slot] = Slot{}; // the hook lets go of it first
+    // Gone already (a loaded game rebuilds the player table): nothing of ours to remove. Still removed after an
+    // engine fault (the call is guarded), so a frozen copy is not left in the world.
+    if (!g_addr.remove_player || !info || g_addr.players[slot] != info) return;
+    DWORD fault = 0;
+    if (!RemoveGuarded(g_addr.remove_player, slot, &fault)) {
+        Fail("RemovePlayer", fault);
+        return;
+    }
+    common::logging::LogInfo("Player peds: game player " + std::to_string(slot) + " removed.");
+}
+
+bool Exists(int slot) {
+    if (slot < 1 || slot >= sig::kMaxGamePlayers || g_state != 1 || !g_slots[slot].ped) return false;
+    return g_addr.players[slot] == g_slots[slot].info;
+}
+
+void SetPad(int slot, const PadFrame& frame) {
+    if (slot < 1 || slot >= sig::kMaxGamePlayers || !g_slots[slot].ped) return;
+    g_slots[slot].current = frame;
+    if (!g_slots[slot].has_pad) g_slots[slot].previous = frame;
+    g_slots[slot].has_pad = true;
+}
+
+bool ReadLocalPad(PadFrame& out) {
+    if (g_state != 1) return false;
+    ReadPadFrame(g_addr.pad, out);
+    return true;
+}
+
+uint32_t InputCalls(int slot) {
+    return slot >= 1 && slot < sig::kMaxGamePlayers ? g_slots[slot].calls : 0;
+}
+
+bool Broken() { return g_state < 0; }
+std::string LastError() { return g_error; }
+
+} // namespace ivcoop::game::player_peds

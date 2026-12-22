@@ -30,6 +30,10 @@ public:
 
     void Initialize(std::shared_ptr<game::IGameBridge> bridge = nullptr);
     void TickMainThread();
+    // Second-by-second timeline (ivcoop-timeline.log, when open): one block per second with the session
+    // (players, ping, snapshots received) and what the game bridge saw. Called every game frame.
+    void TickTimeline();
+    void TickTimeline(uint64_t now_ms);
     void Shutdown();
 
     bool HostSession(
@@ -69,7 +73,8 @@ public:
     bool ToggleAutoRevive();
     bool ToggleBlockCheats();
     // Local experiment: draw partners as real player peds (CREATE_PLAYER) instead of NPC peds.
-    bool ToggleExperimentalPlayerPeds();
+    // Prototype test player (works with or without a session). False when it could not be switched on.
+    bool ToggleTestPlayer();
     // Enter-vehicle key pressed: ride along in a nearby car another player is driving.
     bool TryEnterPartnerVehicle();
 
@@ -152,6 +157,12 @@ private:
     uint64_t last_lan_beacon_ms_ = 0;
     uint64_t last_roster_sync_ms_ = 0;
     uint64_t last_environment_sync_ms_ = 0;
+    uint64_t timeline_start_ms_ = 0;
+    uint64_t timeline_next_ms_ = 0;
+    uint64_t timeline_last_ms_ = 0;
+    uint64_t timeline_stall_ms_ = 0;
+    std::array<uint32_t, common::kMaxPlayers> timeline_player_snapshots_{};
+    uint32_t timeline_vehicle_snapshots_ = 0;
     bool environment_applied_ = false;
     std::optional<common::protocol::SpawnPointMsg> pending_spawn_;
     bool spawn_handled_ = false;

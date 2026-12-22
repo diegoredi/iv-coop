@@ -51,3 +51,19 @@ the handlers above were found.
 - **Known risks:** what else reads `+0x218/+0x219`; code that calls `FindPlayerPed`/local index during the
   switched call (camera, HUD, wanted level); mission scripts that iterate players; **saving with extra
   `CPlayerInfo` slots** (remove them before any save: AGENTS.md rule 6); death/respawn flow for non-local players.
+
+## Stage A status (2026-12-22): implemented, not yet tested in game
+
+- `src/game/player_peds.{hpp,cpp}`: creates game player 1 through the game's own `CreatePlayer` (data `{1,1}` =
+  a network player, as IV-Network did), `SetupIntelligence(2)`, `PlacePlayer`; clears the first clone byte
+  (`+0x218`) so `ProcessInput` reads input; removes it with `RemovePlayer`. All engine calls are SEH-guarded;
+  a fault turns the prototype off for the rest of the game.
+- The pad is not scripted: the test player repeats the **local player's own controls one second later**
+  (`DelayedPadStream` in `src/game/player_pad.hpp`, frame by frame), the same path network input will take.
+- The `+0x74` vtable slot of `CPlayerPed` is patched once (it is shared by every player ped): the local player's
+  calls go straight to the original; the test player's run with the global pad holding its controls and
+  `g_players[local]` holding its `CPlayerInfo`, both restored afterwards.
+- Addresses come from `ResolvePlayerAddresses` / `ResolvePlayerInput` (byte patterns above, every target
+  range-checked). `ivcoop_tests` checks them against a real `GTAIV.exe` when `IVCOOP_GTAIV_EXE` names one.
+- Watch in game (the second-by-second `ivcoop-timeline.log` records it): does the test player climb, fight,
+  take cover, enter cars; does the local camera/HUD/wanted level misbehave while its input runs.

@@ -2,6 +2,8 @@
 
 #include "game/episode_guard.hpp"
 #include "game/game_bridge.hpp"
+#include "game/player_pad.hpp"
+#include "game/timeline_record.hpp"
 
 #include <array>
 #include <climits>
@@ -71,8 +73,9 @@ public:
     std::optional<uint8_t> TakeCheatUsed() override;
     void UndoCheat() override;
     bool EnterNearestPartnerCarAsPassenger() override;
-    void SetExperimentalPlayerPeds(bool enabled, common::PlayerId local_player_id) override;
-    bool ExperimentalPlayerPeds() const override { return player_peds_; }
+    bool SetTestPlayer(bool enabled) override;
+    bool TestPlayerActive() const override { return test_player_.handle != 0; }
+    std::string TakeTimelineSecond() override;
     void SetLocalSkin(const std::string& model) override { wanted_skin_ = model.empty() ? "PLAYER" : model; }
     std::string WornSkin() const override { return worn_skin_; }
     std::string SkinWaitReason() const override { return skin_wait_; }
@@ -107,7 +110,6 @@ private:
         bool aiming = false;
         bool ragdoll = false;
         bool in_cover = false;
-        int32_t player_index = -1;  // game player that owns the ped (CREATE_PLAYER experiment), -1 = NPC
         uint32_t last_aim_ms = 0;
         common::Vec3 last_aim_target{};
         uint32_t blip = 0;
@@ -206,13 +208,45 @@ private:
     uint32_t replay_window_ms_ = 0;
     int replays_in_window_ = 0;
     bool IsRecentExplosion(const common::Vec3& position) const;
-    // CREATE_PLAYER experiment: game players cannot be deleted (DELETE_PLAYER removes the LOCAL
-    // player), so they are hidden when a partner leaves and reused for that partner id.
-    bool player_peds_ = false;
-    common::PlayerId player_peds_local_id_ = 0;
-    std::array<int32_t, common::kMaxPlayers> created_players_{-1, -1, -1, -1};
-    std::array<int32_t, common::kMaxPlayers> hidden_player_peds_{};
-    bool SpawnPartnerAsPlayer(common::PlayerId id, uint32_t model_hash, const common::Vec3& pos);
+    // Test player (prototype of partners as real game players): game player kTestPlayerSlot, fed with the
+    // local controls a second late.
+    struct TestPlayer {
+        int32_t handle = 0;
+        uint32_t until_ms = 0;
+        uint32_t next_report_ms = 0;
+        DelayedPadStream controls{1000};
+    };
+    TestPlayer test_player_;
+    void TickTestPlayer(uint32_t now);
+    void EndTestPlayer(const char* why);
+
+    // Second-by-second timeline: what was seen in every frame of the current second.
+    struct PedSecond {
+        uint32_t frames = 0;
+        uint32_t states = 0;      // timeline::PedState bits seen in any frame
+        float max_speed = 0.0f;   // m/s, horizontal
+        float max_gap = 0.0f;     // partner copies: farthest from where the partner said it was
+        common::Vec3 said{};      // partner copies: the last position and flags the partner sent
+        uint16_t said_flags = 0;
+        bool heard = false;
+    };
+    struct TimelineSecond {
+        uint32_t frames = 0;
+        uint64_t last_frame_ms = 0;
+        uint32_t fastest_ms = UINT32_MAX;
+        uint32_t slowest_ms = 0;
+        timeline::PadSecond local_pad;
+        timeline::PadSecond test_pad;
+        PedSecond local;
+        PedSecond test;
+        std::array<PedSecond, common::kMaxPlayers> partners{};
+        uint32_t test_inputs_seen = 0;
+    };
+    TimelineSecond timeline_;
+    void NoteTimelineFrame();
+    void RecordTimelineFrame();
+    uint32_t ReadPedStates(int32_t ped, float& speed) const;
+    std::string DescribePed(const char* label, int32_t ped, const PedSecond& second) const;
     int32_t player_index_ = -1;
     int revive_stage_ = 0;
     uint32_t revive_started_ms_ = 0;

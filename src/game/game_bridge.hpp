@@ -121,10 +121,15 @@ public:
     // nearest to the local player and get in (instead of the game jacking the partner).
     virtual bool EnterNearestPartnerCarAsPassenger() { return false; }
 
-    // Experimental (local option): draw partners as real player peds created with CREATE_PLAYER,
-    // the native GTA IV's online scripts use, instead of NPC peds. Partners respawn in the new mode.
-    virtual void SetExperimentalPlayerPeds(bool /*enabled*/, common::PlayerId /*local_player_id*/) {}
-    virtual bool ExperimentalPlayerPeds() const { return false; }
+    // Prototype (local, no session needed): a second real game player next to the local one that
+    // repeats the local player's controls a second later, through the same input path partners will use.
+    // Returns false when it cannot be created (the reason is in ivcoop.log).
+    virtual bool SetTestPlayer(bool /*enabled*/) { return false; }
+    virtual bool TestPlayerActive() const { return false; }
+    // Second-by-second timeline (ivcoop-timeline.log): lines (each ending in '\n') on what happened in the game
+    // since the last call: frames, the local player (pressed controls, position, actions), the test player,
+    // every partner copy against what the partner said, every partner vehicle. Called once a second.
+    virtual std::string TakeTimelineSecond() { return {}; }
     // Player skin (F4): the model the local player should wear ("PLAYER" = the protagonist). The bridge
     // changes it when it is safe (on foot, in control, alive, no mission running) and keeps weapons,
     // health and armour. Called every tick; repeats are free.

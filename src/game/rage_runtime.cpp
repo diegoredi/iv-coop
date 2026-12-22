@@ -319,6 +319,15 @@ bool SetSpeed(bool vehicle, bool angular, int32_t handle, float x, float y, floa
 
 bool HasEnginePhysics() noexcept { return ResolvePhysics(); }
 
+GameImage MainImage() noexcept { return {g_game.base, g_game.size, g_game.code, g_game.code_size}; }
+
+uintptr_t NativeHandlerAddress(uint32_t hash) noexcept {
+    if (g_callback_thread.load(std::memory_order_acquire) != GetCurrentThreadId() || !g_addresses.native_lookup) {
+        return 0;
+    }
+    return reinterpret_cast<uintptr_t>(reinterpret_cast<FindNativeHandler>(g_addresses.native_lookup)(hash));
+}
+
 std::string NewestScriptName() {
     if (g_callback_thread.load(std::memory_order_acquire) != GetCurrentThreadId()) return {};
     return signatures::NewestScriptThreadName(g_addresses.threads);

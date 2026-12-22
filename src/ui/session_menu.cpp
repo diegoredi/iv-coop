@@ -110,7 +110,7 @@ SessionAction SessionMenu::ReadAction() {
                                  SessionAction::JoinLan, SessionAction::Disconnect, SessionAction::CopyInvite,
                                  SessionAction::BoardTaxi, SessionAction::Reconnect, SessionAction::NextLanSession,
                                  SessionAction::ToggleFriendlyFire, SessionAction::ToggleAutoRevive,
-                                 SessionAction::ToggleBlockCheats, SessionAction::TogglePlayerPeds};
+                                 SessionAction::ToggleBlockCheats, SessionAction::ToggleTestPlayer};
     SessionAction action = SessionAction::None;
     for (size_t i = 0; i < keys.size(); ++i) {
         const bool down = (GetAsyncKeyState(keys[i]) & 0x8000) != 0;
@@ -158,10 +158,10 @@ void SessionMenu::Draw(const MenuF9State& session, std::string_view lan_session,
             const auto cheats = locale_.Get("menu.block_cheats") + ": " +
                                 locale_.Get(session.rules.block_cheats_globally ? "menu.state_on" : "menu.state_off");
             DrawLine(y, session.status_key == "status.connected_host" ? "-  " + cheats : cheats);
-            DrawLine(y, "=  " + locale_.Get("menu.player_peds") + ": " +
-                            locale_.Get(session.experimental_player_peds ? "menu.state_on" : "menu.state_off"));
         }
     }
+    DrawLine(y, "=  " + locale_.Get("menu.test_player") + ": " +
+                    locale_.Get(session.test_player ? "menu.state_on" : "menu.state_off"));
     for (const auto& player : session.players) {
         std::string row = player.name + "  " + std::to_string(player.ping_ms) + " ms";
         if (player.health >= 0) row += "  " + locale_.Get("menu.health") + " " + std::to_string(player.health);

@@ -13,7 +13,7 @@ namespace ivcoop::ui {
 
 enum class SessionAction { None, Open, Host, JoinInvite, JoinLan, Disconnect, CopyInvite, BoardTaxi, Reconnect, NextLanSession,
                            ToggleFriendlyFire, ToggleAutoRevive, ToggleBlockCheats,
-                           TogglePlayerPeds };
+                           ToggleTestPlayer };
 
 class SessionMenu {
 public:

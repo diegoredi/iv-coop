@@ -1,4 +1,8 @@
 #include "game/skin_voices.hpp"
+#include "game/player_pad.hpp"
+#include "game/timeline_record.hpp"
+#include "common/logging/timeline.hpp"
+#include "game/signatures/ce_1_2_0_59.hpp"
 #include "net/steam/steam_session.hpp"
 #include "client/coop_runtime.hpp"
 #include "common/logging/log.hpp"
@@ -31,6 +35,14 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#undef near // windows.h's legacy near/far macros clash with parameter names here
+#undef far
+#endif
 
 namespace {
 
@@ -263,13 +275,19 @@ public:
     int money_adds = 0;
     std::array<bool, ivcoop::common::kMaxPlayers> hidden_partners{};
     bool cutscene_protected = false;
-    void SetExperimentalPlayerPeds(bool enabled, ivcoop::common::PlayerId local_id) override {
-        player_peds = enabled;
-        player_peds_local_id = local_id;
+    bool SetTestPlayer(bool enabled) override {
+        if (enabled && !test_player_possible) return false;
+        test_player = enabled;
+        return true;
     }
-    bool ExperimentalPlayerPeds() const override { return player_peds; }
-    bool player_peds = false;
-    ivcoop::common::PlayerId player_peds_local_id = 255;
+    bool TestPlayerActive() const override { return test_player; }
+    std::string TakeTimelineSecond() override {
+        ++timeline_takes;
+        return "  fake second " + std::to_string(timeline_takes) + "\n";
+    }
+    int timeline_takes = 0;
+    bool test_player = false;
+    bool test_player_possible = true;
     bool EnterNearestPartnerCarAsPassenger() override {
         ++passenger_entry_calls;
         return true;
@@ -1980,23 +1998,207 @@ void TestWorldDamageAndCheats() {
     CHECK(client_bridge->cheat_undos == 1);
     CHECK(host.ActiveNotice() && host.ActiveNotice()->message_key == "status.cheat_used");
 
-    // Experimental player peds: local toggle, needs a session, passes our player id, off on disconnect.
-    CHECK(client.ToggleExperimentalPlayerPeds());
-    CHECK(client_bridge->player_peds && client_bridge->player_peds_local_id == client.Session().LocalPlayerId());
-    CHECK(!host_bridge->player_peds); // local option only
-    CHECK(client.Overlay().MenuState().experimental_player_peds);
-    CHECK(client.ToggleExperimentalPlayerPeds() && !client_bridge->player_peds);
-    CHECK(client.ToggleExperimentalPlayerPeds());
+    // Test player prototype: local toggle, shown in F9, reports failure.
+    CHECK(client.ToggleTestPlayer());
+    CHECK(client_bridge->test_player && !host_bridge->test_player); // local only
+    CHECK(client.Overlay().MenuState().test_player);
+    CHECK(client.ToggleTestPlayer() && !client_bridge->test_player);
+    CHECK(!client.Overlay().MenuState().test_player);
+    client_bridge->test_player_possible = false;
+    CHECK(!client.ToggleTestPlayer() && !client_bridge->test_player);
+    client_bridge->test_player_possible = true;
     // F next to a partner's car: only inside a session.
     CHECK(client.TryEnterPartnerVehicle());
     CHECK(client_bridge->passenger_entry_calls == 1);
     client.Shutdown();
     host.Shutdown();
-    CHECK(!client_bridge->player_peds); // switched off when the session closed
-    CHECK(!client.ToggleExperimentalPlayerPeds());
+    CHECK(client.ToggleTestPlayer()); // no session needed
+    CHECK(client.ToggleTestPlayer() && !client_bridge->test_player);
     CHECK(!client.TryEnterPartnerVehicle());
     CHECK(client_bridge->passenger_entry_calls == 1);
 }
+
+void TestTimeline() {
+    namespace timeline = ivcoop::game::timeline;
+    namespace logging = ivcoop::common::logging;
+    // Pad over a second: buttons with frames held, axes only when off centre.
+    timeline::PadSecond pad;
+    ivcoop::game::PadFrame frame{};
+    for (size_t i = 0; i < frame.size(); ++i) frame[i] = timeline::IsAnalogControl(i) ? 128 : 0;
+    pad.Add(frame);
+    CHECK(timeline::DescribePad(pad) == "nothing");
+    frame[1] = 255;  // SPRINT
+    frame[14] = 0;   // MOVE_UP fully
+    frame[89] = 127; // mouse at rest reads 127: not reported
+    pad.Add(frame);
+    frame[2] = 255;  // JUMP for one frame
+    pad.Add(frame);
+    CHECK(timeline::DescribePad(pad) == "SPRINT(2f) JUMP(1f) MOVE_UP=0..128");
+    pad.Clear();
+    CHECK(timeline::DescribePad(pad) == "-");
+    CHECK(timeline::kControlNames[59] == "MELEE_ATTACK1" && timeline::kControlNames[28] == "COVER");
+
+    CHECK(timeline::DescribeStates(0) == "standing");
+    CHECK(timeline::DescribeStates(timeline::Moving | timeline::Running | timeline::Climbing) == "running, CLIMBING");
+    CHECK(timeline::DescribeStates(timeline::Melee) == "MELEE FIGHT");
+    namespace F = ivcoop::common::protocol::PlayerAnimFlag;
+    CHECK(timeline::DescribeSentFlags(F::Moving | F::Jumping) == "moving, in the air");
+    CHECK(std::string(timeline::Compass(0.0f)) == "N" && std::string(timeline::Compass(90.0f)) == "W");
+    CHECK(std::string(timeline::Compass(-90.0f)) == "E" && std::string(timeline::Compass(350.0f)) == "N");
+    CHECK(std::string(timeline::Compass(180.0f)) == "S" && std::string(timeline::Compass(225.0f)) == "SE");
+
+    // The runtime writes one block per second (with the bridge's lines) and notes a stall.
+    const auto dir = std::filesystem::temp_directory_path() / "ivcoop-timeline-test";
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "ivcoop-timeline.log";
+    CHECK(logging::OpenTimelineFile(path));
+    auto bridge = std::make_shared<FakeGameBridge>(ivcoop::common::Episode::IV);
+    {
+        ivcoop::client::CoopRuntime runtime;
+        runtime.Initialize(bridge);
+        runtime.TickTimeline(10000); // legend; the first second starts
+        runtime.TickTimeline(10500);
+        runtime.TickTimeline(11000); // second 1
+        runtime.TickTimeline(11500);
+        runtime.TickTimeline(15500); // 4 s without frames before this one
+        runtime.Shutdown();
+    }
+    logging::CloseTimelineFile();
+    const std::string text = ReadWholeFile(path);
+    CHECK(text.find("IV-COOP timeline") == 0);
+    CHECK(text.find("| second 1 ===") != std::string::npos);
+    CHECK(text.find("  session: none") != std::string::npos);
+    CHECK(text.find("fake second 2") != std::string::npos && text.find("fake second 3") != std::string::npos);
+    CHECK(text.find("fake second 4") == std::string::npos);
+    CHECK(text.find("| second 5 ===  (no game frames for 4 s") != std::string::npos);
+    CHECK(!logging::TimelineOpen());
+}
+
+void TestPadStream() {
+    using ivcoop::game::DelayedPadStream;
+    using ivcoop::game::PadFrame;
+    namespace sig = ivcoop::game::signatures;
+    // Read/write through the CPad layout.
+    std::vector<uint8_t> pad(sig::kPadExpectedSize, 0);
+    PadFrame now{}, before{}, read{};
+    now[2] = 255;   // jump held
+    before[2] = 0;  // not held last frame: a fresh press
+    ivcoop::game::WritePadFrame(pad.data(), now, before);
+    CHECK(pad[sig::kPadControlsOffset + 2 * sig::kPadControlStride + sig::kPadCurrentValue] == 255);
+    CHECK(pad[sig::kPadControlsOffset + 2 * sig::kPadControlStride + sig::kPadPreviousValue] == 0);
+    ivcoop::game::ReadPadFrame(pad.data(), read);
+    CHECK(read == now);
+    CHECK(sig::kPadControlsOffset + sig::kPadControlCount * sig::kPadControlStride < sig::kPadExpectedSize);
+
+    // Played back after the delay, one frame per game frame, nothing before.
+    DelayedPadStream stream(1000);
+    PadFrame tap{};
+    tap[59] = 255; // one-frame punch
+    PadFrame idle{};
+    stream.Push(0, idle);
+    stream.Push(4, tap);
+    stream.Push(8, idle);
+    CHECK(!stream.Next(999).has_value());
+    auto first = stream.Next(1000);
+    CHECK(first && (*first)[59] == 0);
+    auto second = stream.Next(1004);
+    CHECK(second && (*second)[59] == 255); // the tap is not skipped
+    auto third = stream.Next(1008);
+    CHECK(third && (*third)[59] == 0);
+    CHECK(!stream.Next(1012).has_value());
+    // A backlog (a long frame) catches up to the newest few frames.
+    for (uint32_t t = 0; t < 100; ++t) stream.Push(2000 + t, idle);
+    CHECK(stream.Next(5000).has_value());
+    CHECK(stream.Size() <= 3);
+}
+
+#ifdef _WIN32
+// Opt-in check against the real game: IVCOOP_GTAIV_EXE=<GTAIV.exe 1.2.0.59> maps the executable as data and
+// rebases it (no code runs) and resolves the player addresses as the mod does in game; they must be the ones in
+// src/game/signatures/RESEARCH_player_peds_ce_1_2_0_59.md.
+void TestPlayerSignaturesAgainstExe() {
+    const std::string exe = ReadEnv("IVCOOP_GTAIV_EXE");
+    if (exe.empty()) return;
+    const char* path = exe.c_str();
+    std::ifstream file(path, std::ios::binary);
+    const std::vector<uint8_t> raw((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    CHECK(raw.size() > 0x1000);
+    if (raw.size() <= 0x1000) return;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(raw.data());
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(raw.data() + dos->e_lfanew);
+    const uintptr_t image_base = nt->OptionalHeader.ImageBase;
+    const size_t image_size = nt->OptionalHeader.SizeOfImage;
+    // Mapped wherever Windows has room and rebased with the executable's own relocations, as the loader would.
+    auto* image = static_cast<uint8_t*>(VirtualAlloc(nullptr, image_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    CHECK(image != nullptr);
+    if (!image) return;
+    std::memcpy(image, raw.data(), nt->OptionalHeader.SizeOfHeaders);
+    const auto* section = IMAGE_FIRST_SECTION(nt);
+    const uint8_t* code = nullptr;
+    size_t code_size = 0;
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
+        const size_t bytes = std::min<size_t>(section->SizeOfRawData, raw.size() - section->PointerToRawData);
+        std::memcpy(image + section->VirtualAddress, raw.data() + section->PointerToRawData, bytes);
+        if (std::memcmp(section->Name, ".text", 5) == 0) {
+            code = image + section->VirtualAddress;
+            code_size = section->Misc.VirtualSize;
+        }
+    }
+    const uint32_t delta = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(image) - image_base);
+    const auto& relocs = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC];
+    for (uint32_t at = relocs.VirtualAddress; at < relocs.VirtualAddress + relocs.Size;) {
+        const auto* block = reinterpret_cast<const IMAGE_BASE_RELOCATION*>(image + at);
+        if (block->SizeOfBlock < sizeof(IMAGE_BASE_RELOCATION)) break;
+        const auto* entries = reinterpret_cast<const uint16_t*>(block + 1);
+        const size_t count = (block->SizeOfBlock - sizeof(IMAGE_BASE_RELOCATION)) / sizeof(uint16_t);
+        for (size_t i = 0; i < count; ++i) {
+            if ((entries[i] >> 12) != IMAGE_REL_BASED_HIGHLOW) continue;
+            auto* const field = reinterpret_cast<uint32_t*>(image + block->VirtualAddress + (entries[i] & 0xFFF));
+            *field += delta;
+        }
+        at += block->SizeOfBlock;
+    }
+    const auto rebased = [&](uintptr_t address) { return address - image_base + reinterpret_cast<uintptr_t>(image); };
+    // Native registration in the exe: push <handler>; push <hash>; call RegisterNative.
+    const auto handler = [&](uint32_t hash) -> uintptr_t {
+        for (size_t i = 5; i + 5 <= code_size; ++i) {
+            if (code[i] == 0x68 && code[i - 5] == 0x68 && std::memcmp(code + i + 1, &hash, 4) == 0) {
+                uint32_t address = 0;
+                std::memcpy(&address, code + i - 4, 4);
+                return address;
+            }
+        }
+        return 0;
+    };
+    const auto resolved = ivcoop::game::signatures::ResolvePlayerAddresses(
+        handler(0x335E3951), handler(0x4F7F4FAE), image, image_size, code, code_size);
+    CHECK(resolved.has_value());
+    if (resolved) {
+        CHECK(resolved->get_model_index == rebased(0x9DC680));
+        CHECK(std::strcmp(resolved->player_model, "player") == 0);
+        CHECK(resolved->find_player_ped == rebased(0x93F050));
+        CHECK(resolved->create_player == rebased(0x93E960));
+        CHECK(resolved->remove_player == rebased(0x93EB70));
+        CHECK(resolved->setup_intelligence == rebased(0x9F19C0));
+        CHECK(resolved->place_player == rebased(0x93E380));
+        CHECK(reinterpret_cast<uintptr_t>(resolved->players) == rebased(0x11A8808));
+        CHECK(reinterpret_cast<uintptr_t>(resolved->local_index) == rebased(0x1036F14));
+        CHECK(resolved->info_ped_offset == 0x598);
+        CHECK(reinterpret_cast<uintptr_t>(resolved->pad) == rebased(0x117E700));
+        CHECK(resolved->pad_size == 0x3A84);
+    }
+    // A stand-in player ped: only its vtable pointer is read.
+    const uint32_t fake_ped[4] = {static_cast<uint32_t>(rebased(0xE9BBCC)), 0, 0, 0};
+    const auto input = ivcoop::game::signatures::ResolvePlayerInput(fake_ped, image, image_size, code, code_size);
+    CHECK(input.has_value());
+    if (input) {
+        CHECK(input->process_input == rebased(0xA2BCD0));
+        CHECK(input->clone_flags_offset == 0x218);
+    }
+    VirtualFree(image, 0, MEM_RELEASE);
+    std::cout << "player signatures checked against " << path << "\n";
+}
+#endif
 
 void TestReplicaStuck() {
     using ivcoop::game::ReplicaGap;
@@ -2805,6 +3007,11 @@ int main(int argc, char** argv) {
     TestRemoteClock();
     TestVehicleBlend();
     TestReplicaStuck();
+    TestPadStream();
+    TestTimeline();
+#ifdef _WIN32
+    TestPlayerSignaturesAgainstExe();
+#endif
     TestSharedWorldBasics();
     TestFriendlyFire();
     TestRevive();

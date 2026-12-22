@@ -68,6 +68,7 @@ add_library(ivcoop_common STATIC
     src/common/i18n/i18n.cpp
     src/common/logging/crash_log.cpp
     src/common/logging/log.cpp
+    src/common/logging/timeline.cpp
 )
 target_include_directories(ivcoop_common PUBLIC src)
 
@@ -174,7 +175,7 @@ if(WIN32 AND IVCOOP_BUILD_CLIENT)
         "${minhook_SOURCE_DIR}/src/hde/hde32.c"
     )
     target_include_directories(ivcoop_minhook PUBLIC "${minhook_SOURCE_DIR}/include")
-    target_sources(ivcoop_game PRIVATE src/game/rage_runtime.cpp src/game/rage_game_bridge.cpp)
+    target_sources(ivcoop_game PRIVATE src/game/rage_runtime.cpp src/game/rage_game_bridge.cpp src/game/player_peds.cpp)
     target_link_libraries(ivcoop_game PRIVATE ivcoop_minhook version)
 
     add_library(ivcoop_client SHARED

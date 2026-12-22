@@ -6,6 +6,7 @@
 #include "client/coop_runtime.hpp"
 #include "common/logging/crash_log.hpp"
 #include "common/logging/log.hpp"
+#include "common/logging/timeline.hpp"
 #include "game/rage_game_bridge.hpp"
 #include "game/rage_runtime.hpp"
 #include "ui/session_menu.hpp"
@@ -104,6 +105,9 @@ void OpenDiagnosticLog() {
     if (opened) {
         g_crash_dir = common::logging::CurrentLogPath().parent_path();
         LogInfo("Log file: " + common::logging::CurrentLogPath().string());
+        const auto timeline = g_crash_dir / "ivcoop-timeline.log";
+        LogInfo(common::logging::OpenTimelineFile(timeline) ? "Timeline (second by second): " + timeline.string()
+                                                            : "Timeline file could not be opened: " + timeline.string());
     }
     LogInfo("GTAIV.exe version: " + game::rage::ExecutableVersion());
     LogInfo("IVCOOP_NAME='" + ReadEnvironment("IVCOOP_NAME") + "' IVCOOP_LANG='" + ReadEnvironment("IVCOOP_LANG") +
@@ -259,6 +263,7 @@ public:
         const bool enter_pressed = ready && menu_.EnterVehiclePressed();
         const bool entering_traffic = enter_pressed && bridge_->ReserveLocalVehicleEntry();
         if (ready || !bridge_->IsRespawning()) runtime_.TickMainThread();
+        runtime_.TickTimeline();
         if (ready && banner_until_ms_ == 0) {
             menu_.SetVersion(IVCOOP_VERSION_STRING, IVCOOP_REVISION_STRING);
             banner_until_ms_ = GetTickCount64() + 8000; // shown for a few seconds after the game loads
@@ -357,9 +362,10 @@ public:
             runtime_.ToggleAutoRevive();
         } else if (action == SessionAction::ToggleBlockCheats && state == ConnectionState::Hosting) {
             runtime_.ToggleBlockCheats();
-        } else if (action == SessionAction::TogglePlayerPeds &&
-                   (state == ConnectionState::Hosting || state == ConnectionState::Connected)) {
-            runtime_.ToggleExperimentalPlayerPeds();
+        } else if (action == SessionAction::ToggleTestPlayer) {
+            const bool was_on = bridge_->TestPlayerActive();
+            if (!runtime_.ToggleTestPlayer()) menu_.SetFeedback("menu.test_player_failed");
+            else if (!was_on) menu_.SetFeedback("menu.test_player_started");
         } else if (action == SessionAction::BoardTaxi &&
                    (state == ConnectionState::Hosting || state == ConnectionState::Connected)) {
             if (!bridge_->BoardNearbyTaxi()) menu_.SetFeedback("error.no_passenger_seat");

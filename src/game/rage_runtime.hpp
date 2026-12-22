@@ -34,6 +34,17 @@ bool SetVehicleTurnSpeed(int32_t vehicle_handle, float x, float y, float z) noex
 // pool layout is checked against CPool::GetAt for it first. False (and nothing listed) when unavailable.
 bool ListPoolHandles(bool vehicles, int32_t known_handle, std::vector<int32_t>& out);
 
+// The running GTAIV.exe image and code section (empty before InstallTick), and the handler of a native
+// (script thread only; 0 if unknown), for code that derives engine addresses from native handlers.
+struct GameImage {
+    const uint8_t* base = nullptr;
+    size_t size = 0;
+    const uint8_t* code = nullptr;
+    size_t code_size = 0;
+};
+GameImage MainImage() noexcept;
+uintptr_t NativeHandlerAddress(uint32_t hash) noexcept;
+
 namespace detail {
 
 bool InvokeNative(uint32_t hash, std::span<const uint32_t> arguments, uint32_t& result) noexcept;

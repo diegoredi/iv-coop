@@ -1,6 +1,7 @@
 #include "client/coop_runtime.hpp"
 
 #include "common/logging/log.hpp"
+#include "common/logging/timeline.hpp"
 #include "common/protocol/invite_code.hpp"
 #include "common/protocol/messages.hpp"
 
@@ -178,15 +179,10 @@ bool CoopRuntime::TryEnterPartnerVehicle() {
     return true;
 }
 
-bool CoopRuntime::ToggleExperimentalPlayerPeds() {
-    const auto state = session_.State();
-    if (state != features::session::ConnectionState::Hosting && state != features::session::ConnectionState::Connected) {
-        return false;
-    }
-    bridge_->SetExperimentalPlayerPeds(!bridge_->ExperimentalPlayerPeds(), session_.LocalPlayerId());
-    for (common::PlayerId id : player_sync_.ActiveRemotePlayerIds()) player_sync_.MarkSpawned(id, false); // respawn
+bool CoopRuntime::ToggleTestPlayer() {
+    const bool ok = bridge_->SetTestPlayer(!bridge_->TestPlayerActive());
     SyncOverlayState();
-    return true;
+    return ok;
 }
 
 bool CoopRuntime::ToggleBlockCheats() {
@@ -801,7 +797,6 @@ void CoopRuntime::Disconnect() {
     if (transport_.IsRunning()) LogInfo("Closing co-op session.");
     transport_.Stop();
     if (steam_) steam_->LeaveHostedLobby();
-    if (bridge_->ExperimentalPlayerPeds()) bridge_->SetExperimentalPlayerPeds(false, session_.LocalPlayerId());
     if (environment_applied_) bridge_->ReleaseEnvironment();
     environment_applied_ = false;
     last_environment_sync_ms_ = 0;
@@ -943,6 +938,67 @@ void CoopRuntime::PruneEmptyVehicles() {
             vehicle_sync_.RemoveVehicle(id);
         }
     }
+}
+
+void CoopRuntime::TickTimeline() { TickTimeline(SteadyNowMs()); }
+
+void CoopRuntime::TickTimeline(uint64_t now_ms) {
+    namespace logging = common::logging;
+    if (!logging::TimelineOpen() || !bridge_) return;
+    if (timeline_start_ms_ == 0) {
+        timeline_start_ms_ = timeline_last_ms_ = now_ms;
+        timeline_next_ms_ = now_ms + 1000;
+        logging::WriteTimeline(
+            "IV-COOP timeline: one block per second of play (local time of this PC).\n"
+            "  frames = game frames drawn that second (fastest/slowest frame time).\n"
+            "  positions in metres (x, y, z); facing = compass point and GTA heading (0 = north, 90 = west).\n"
+            "  seen = everything the character did in any frame of that second.\n"
+            "  pressed = controls you used: BUTTON(frames held), AXIS=lowest..highest (128 = centred).\n"
+            "  test = the test player (F9, '='), fed with your controls one second late.\n"
+            "  pN copy = how partner N is shown on this PC; partner said = what partner N sent; gap = distance between them.\n"
+            "  car N copy = a partner's vehicle on this PC against what its driver sent.\n");
+        bridge_->TakeTimelineSecond(); // start the first second from here
+        return;
+    }
+    // The longest wait between two game frames this second (the game stops calling us in the pause menu,
+    // while loading, when the window is in the background, or in a freeze).
+    if (now_ms > timeline_last_ms_) timeline_stall_ms_ = std::max(timeline_stall_ms_, now_ms - timeline_last_ms_);
+    timeline_last_ms_ = now_ms;
+    if (now_ms < timeline_next_ms_) return;
+    std::string block = "\n=== " + logging::TimelineClock() + " | second " +
+                        std::to_string((now_ms - timeline_start_ms_) / 1000) + " ===";
+    if (timeline_stall_ms_ > 2500) {
+        block += "  (no game frames for " + std::to_string(timeline_stall_ms_ / 1000) +
+                 " s before this: pause menu, loading, alt-tab or a freeze)";
+    }
+    block += '\n';
+    using features::session::ConnectionState;
+    const auto state = session_.State();
+    if (state == ConnectionState::Hosting || state == ConnectionState::Connected) {
+        block += state == ConnectionState::Hosting ? "  session: hosting" : "  session: joined";
+        for (const auto& entry : session_.BuildRoster().players) {
+            block += " | p" + std::to_string(entry.player_id + 1) + " " + entry.name;
+            if (entry.player_id == session_.LocalPlayerId()) {
+                block += " (me)";
+                continue;
+            }
+            block += ", ping " + std::to_string(entry.ping_ms) + " ms";
+            if (entry.player_id < timeline_player_snapshots_.size()) {
+                block += ", " + std::to_string(timeline_player_snapshots_[entry.player_id]) + " snapshots";
+            }
+        }
+        block += " | vehicle snapshots " + std::to_string(timeline_vehicle_snapshots_) + '\n';
+    } else if (state != ConnectionState::Disconnected) {
+        block += "  session: connecting\n";
+    } else {
+        block += "  session: none\n";
+    }
+    block += bridge_->TakeTimelineSecond();
+    logging::WriteTimeline(block);
+    timeline_player_snapshots_ = {};
+    timeline_vehicle_snapshots_ = 0;
+    timeline_stall_ms_ = 0;
+    timeline_next_ms_ = now_ms + 1000;
 }
 
 void CoopRuntime::TickMainThread() {
@@ -1638,6 +1694,7 @@ void CoopRuntime::HandlePacketOnMainThread(const net::RawPacket& pkt, uint64_t r
                 snap.seat_index = seat ? seat->second : int8_t{-1};
             }
             player_sync_.ApplyRemoteSnapshot(snap, receive_time_ms);
+            if (snap.player_id < timeline_player_snapshots_.size()) ++timeline_player_snapshots_[snap.player_id];
             if (hosting) {
                 SendToSession(NetChannel::UnreliableSequenced, common::protocol::EncodePlayerSnapshot(snap), pkt.peer_id);
             }
@@ -1656,6 +1713,7 @@ void CoopRuntime::HandlePacketOnMainThread(const net::RawPacket& pkt, uint64_t r
             snap.rotation = {x / length, y / length, z / length, w / length};
             snap.engine_health = std::clamp(snap.engine_health, 0.0f, 1000.0f);
             snap.body_health = std::clamp(snap.body_health, 0.0f, 1000.0f);
+            ++timeline_vehicle_snapshots_;
             if (vehicle_sync_.ApplyRemoteSnapshot(snap, session_.LocalPlayerId(), receive_time_ms) && hosting) {
                 SendToSession(NetChannel::UnreliableSequenced, common::protocol::EncodeVehicleSnapshot(snap), pkt.peer_id);
             }
@@ -1741,7 +1799,7 @@ void CoopRuntime::SyncOverlayState() {
     auto& m = overlay_.MenuState();
     m.active_episode = episode_guard_.ActiveEpisode();
     m.invite_code = session_.InviteCode();
-    m.experimental_player_peds = bridge_->ExperimentalPlayerPeds();
+    m.test_player = bridge_->TestPlayerActive();
     switch (relay_status_) {
         case net::RelayStatus::Registering: m.relay_key = "status.relay_connecting"; break;
         case net::RelayStatus::Ready: m.relay_key = "status.relay_ready"; break;
