@@ -16,7 +16,8 @@
 ---
 
 ## Último passo
-**2026-12-22 — Claude (Claude Code) — ETAPA B: o parceiro vira um jogador real do jogo, movido pelos comandos que ele envia. NÃO publicado, NÃO testado no jogo**
+**2026-12-22 — Claude (Claude Code) — ETAPA B: o parceiro vira um jogador real do jogo, movido pelos comandos que ele envia. Publicado na rev. 59 (`0.1.58-phase3-beta`), NÃO testado no jogo**
+- **Publicado e verificado (assinatura + SHA pelas URLs públicas), a pedido do usuário:** GitHub `v0.1.58-rev59` (latest; asi `de1674f6…`, sem IP), Proxmox `beta/v2/` (mesmo asi) e `beta/` (asi `0cb8e60d…`, com relay). Launcher 2.1 sem mudança.
 - **Rede:** pacote novo `PlayerControls` (22, canal 1), ~30 Hz, com os últimos 8 quadros de comandos (cada quadro viaja em vários pacotes; perder um pacote não perde uma tecla). Host retransmite. Versão do protocolo continua 5: quem não envia comandos (revisão antiga) aparece como o boneco de antes. `PlayerSnapshot` continua para arma, mira, vida e veículo.
 - **Envio:** `control_history.hpp` (features/player_sync) + `control_codec.hpp` (game): só 30 botões e 10 eixos de andar, lutar e dirigir; celular, câmera, buzina e rádio não vão.
 - **Recepção:** `control_playback.hpp` reproduz 120 ms depois, no ritmo de quem enviou; `path_follower.hpp` corrige a posição. Cada parceiro ocupa um slot de jogador 1–3 (`rage_game_bridge.cpp`, `SteerPartner`, `SpawnRemotePed`), com a skin dele.
@@ -27,7 +28,7 @@
 - **Jogador de teste (F9, `=`):** usa agora o mesmo código da rede, com 1 s de atraso; o ENTER para sair do carro não manda mais o clone correr para outro (defeito 2). O defeito 3 (carona do clone) continua aberto; o parceiro usa os eventos de assento.
 - **Log:** a timeline mostra, por parceiro, `real player N by their controls` (distância do caminho, vezes recolocado, espera) ou `pedestrian copy`.
 - **Verificado:** build sem avisos, CTest 3×, exe real (inclui `GetPad`), 42 pytest, FSD 0; simulações com perda de 10%, atraso variável, 30/60/144 FPS e escalada 2,7 m atrás; sessão local com 3 jogadores.
-- **Próximo:** publicar a rev. 59 se o usuário pedir; teste a dois (OS DOIS precisam da mesma revisão): andar, escalar, brigar, prédio, carro como motorista e carona, tiro, skin.
+- **Próximo:** teste a dois da rev. 59, depois ler `ivcoop.log` e `ivcoop-timeline.log` dos dois (OS DOIS precisam da mesma revisão): andar, escalar, brigar, prédio, carro como motorista e carona, tiro, skin.
 
 ### Passo anterior — teste da rev. 58 lido (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — teste da rev. 58 lido: o jogador de teste SEGUE o caminho (portas, escada, outro prédio); 3 defeitos encontrados, nenhum código alterado ainda**
@@ -413,7 +414,7 @@
 - **Endereços reais (IP público, Proxmox, CT103, roteador):** só no arquivo local `.cache/ivcoop-publisher/servers.local.md` (fora do git). Os documentos usam os marcadores `<IP_PUBLICO>`, `<IP_PROXMOX>`, `<IP_CT103>` e `<GATEWAY_LAN>`.
 - **Launcher 2.0 / GitHub Releases (desde a rev. 42):** canal principal no GitHub, espelho em `beta/v2/`, canal antigo em `beta/` para o launcher 1.x. Ver `docs/AUTOUPDATE.md`.
 - **Feed de atualização (launcher):** container **CT103 `ivcoop-updates`** no Proxmox `<IP_PROXMOX>` (SSH com chave), arquivos em `/srv/ivcoop-updates/beta/`. URL pública: `https://<IP_PUBLICO>:18443/ivcoop/beta/latest.json` (CA interna do Caddy). Chave de assinatura: `.cache/ivcoop-publisher/signing/release-private.pem`. Revisões assinadas ficam em `dist/proxmox/beta-revision-N/`. Passo a passo em `docs/AUTOUPDATE.md` e na seção "Publicar uma revisão" abaixo.
-- **Revisão publicada e verificada atualmente:** **54** (`0.1.53-phase3-beta`), **protocolo 5**, launcher **2.1 (revisão 3)**: GitHub `v0.1.53-rev54` (asi `c0cbff71…`, sem relay) + espelho `beta/v2/`, e canal antigo `beta/` (asi `2f914c33…`, com relay), todos verificados.
+- **Revisão publicada e verificada atualmente:** **59** (`0.1.58-phase3-beta`), **protocolo 5**, launcher **2.1 (revisão 3)**: GitHub `v0.1.58-rev59` (asi `de1674f6…`, sem relay) + espelho `beta/v2/`, e canal antigo `beta/` (asi `0cb8e60d…`, com relay), todos verificados.
 - **`src/game/rage_game_bridge.cpp` foi reconstruído na rev. 40** depois de ser zerado (ver "Último passo"): parte das funções foi reescrita e precisa de teste geral no jogo.
 - **Mudanças da rev. 34:** desfazer completo de cheats (armas, carro gerado, clima); cover do parceiro.
 - **Mudanças da rev. 33:** experimento local (tecla = no F9) com parceiros como player peds via `CREATE_PLAYER` (**removido em 2026-12-22**; a tecla `=` agora cria o jogador de teste do protótipo etapa A).
@@ -596,6 +597,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — **Rev. 59 (`0.1.58-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.58-rev59` (asi `de1674f6…`), `beta/v2/` e `beta/` (asi `0cb8e60d…`) — CTest 3×, exe real, 42 pytest, FSD 0; não testada no jogo.
 - 2026-12-22 — Claude — **Etapa B: parceiro como jogador real movido por comandos da rede**, escalada que espera o muro, `GetPad` interceptada — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — Teste da rev. 58 lido: segue o caminho por portas, escada e prédio sem teleporte; defeitos na escalada (atraso), no ENTER ao sair do carro e na carona. Nenhum código alterado.
 - 2026-12-22 — Claude — **Rev. 58 (`0.1.57-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.57-rev58` (asi `3f884eb0…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`901ee623…`); launcher sem mudança. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
