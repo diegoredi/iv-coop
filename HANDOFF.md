@@ -16,7 +16,8 @@
 ---
 
 ## Último passo
-**2026-12-22 — Claude (Claude Code) — teste da rev. 55: o jogador de teste ANDA, CORRE e PULA; o jogo fechou quando ele foi entrar num carro. Correções prontas, NÃO publicadas e NÃO testadas no jogo**
+**2026-12-22 — Claude (Claude Code) — teste da rev. 55: o jogador de teste ANDA, CORRE e PULA; o jogo fechou quando ele foi entrar num carro. Correções publicadas na rev. 56 (`0.1.55-phase3-beta`), NÃO testadas no jogo**
+- **Publicado e verificado (assinatura + SHA pelas URLs públicas), a pedido do usuário:** GitHub `v0.1.55-rev56` (latest; asi `d9b8d687…`, sem IP), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`8d76a404…`, com relay). Launcher sem mudança (2.1, revisão 3, `ec53489c…`). Arquivos em `dist/github/release-56/` e `dist/proxmox/beta-revision-56/`; notas em `.cache/rev56/notes.md`. Cache do CMake ficou com o relay.
 - **Teste (08:46–08:47, sozinho):** a tarefa padrão funcionou: ele repetiu andar, correr e pular 1 s depois. **Não escalou** nenhuma das 3 vezes em que o jogador local escalou (ele estava em outro lugar, sem o mesmo muro na frente; não conclusivo). Briga não foi testada.
 - **Crash:** (1) `ProcessInput` do jogador de teste falhou (`0xC0000005`, contido pela guarda) por volta do primeiro quadro em que recebeu ENTER; o local exato não era gravado; (2) milissegundos depois de removê-lo, o jogo caiu em `GTAIV.exe+0x6B6DCC`: código do desenho dos componentes do ped (objeto em `ped+0xE98`, só de jogador), provavelmente ainda em uso quando o ped foi apagado.
 - **Mudanças:**
@@ -24,7 +25,7 @@
   2. Remoção segura: o boneco é escondido e só apagado 500 ms depois (`EndTestPlayer` / `DeleteTestPlayer`).
   3. `src/common/logging/fault_info.hpp`: toda falha contida e todo crash agora gravam endereço, leitura/escrita, thread, registradores e a cadeia de chamadas (`+offset` dentro do `GTAIV.exe`). Linha: `Player peds: fault at +…`. Se cair de novo, essa linha dá o ponto exato.
 - **Verificado:** build sem avisos, CTest 100% (3×, com teste novo do relatório de falha), conferência no exe real, 42 pytest, FSD 0.
-- **Próximo:** publicar a rev. 56 (se o usuário pedir); testar primeiro escalar e brigar, e entrar em carro por último.
+- **Próximo:** o usuário testa a rev. 56 e a IA lê os logs (`ivcoop.log`, `ivcoop-timeline.log`, `ivcoop_crash.log`): primeiro escalar e brigar, e entrar em carro por último.
 
 ### Passo anterior — rev. 55 (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — correção do jogador de teste (tarefa padrão + distância); publicada na rev. 55 (`0.1.54-phase3-beta`), NÃO testada no jogo**
@@ -377,7 +378,7 @@
 - **Nativas:** IDs em `src/game/signatures/native_ids.hpp`. Sempre tire os IDs do catálogo `NativeFunction/SC-CL` `bin/include/GTAIV/natives32.h` (assinaturas) / `consts32.h` (enums); eles **não** são hashes do nome.
 
 ## Testes pendentes no jogo (em aberto)
-**Protótipo etapa A + linha do tempo (repetir na rev. 55)** (sozinho, sem sessão; guardar `ivcoop.log` e `ivcoop-timeline.log`)
+**Protótipo etapa A + linha do tempo (repetir na rev. 56)** (sozinho, sem sessão; guardar `ivcoop.log` e `ivcoop-timeline.log`)
 - [x] (rev. 54, pelo log) F9 → `=`: aparece um segundo Niko 2 m à direita; log `Player peds ready`, `Player peds: game player 1 created`, `CPlayerPed::ProcessInput hooked`.
 - [ ] **FALHOU na rev. 54 (fica parado; ver "Último passo").** Ele repete andar, correr, pular, escalar, socar/chutar, agachar, cobertura 1 s depois (log `Test player: N input frames played` subindo). Anotar o que ele **não** repete.
 - [ ] Nada quebra no jogador local (câmera, HUD, controles) enquanto ele existe; some depois de 2 min ou com `=` de novo, sem travar.
@@ -527,6 +528,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — **Rev. 56 (`0.1.55-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.55-rev56` (asi `d9b8d687…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`8d76a404…`); launcher sem mudança. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
 - 2026-12-22 — Claude — **Teste da rev. 55 analisado:** jogador de teste anda, corre e pula; crash ao entrar em carro. Mudanças (não publicadas, não testadas no jogo): grupo do jogador, remoção em duas etapas, relatório de falha com registradores e chamadas. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
 - 2026-12-22 — Claude — **Rev. 55 (`0.1.54-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.54-rev55` (asi `4da659da…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`62111f04…`); launcher sem mudança. Conteúdo: jogador de teste recebe a tarefa padrão. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
 - 2026-12-22 — Claude — **Jogador de teste corrigido** (não publicado, não testado no jogo): recebe a tarefa padrão a pé ao ser criado; removido a mais de 150 m; criação que falha no meio é desfeita. Relato do teste da rev. 54 confirmado pelo usuário. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
