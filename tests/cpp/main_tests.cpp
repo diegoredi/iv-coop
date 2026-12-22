@@ -1998,6 +1998,30 @@ void TestWorldDamageAndCheats() {
     CHECK(client_bridge->passenger_entry_calls == 1);
 }
 
+void TestReplicaStuck() {
+    using ivcoop::game::ReplicaGap;
+    using ivcoop::game::ReplicaStuck;
+    // Close behind (normal following): never stuck.
+    ReplicaGap gap;
+    for (uint32_t t = 0; t <= 2000; t += 16) CHECK(!ReplicaStuck(gap, 1.5f, t));
+    // A gap that closes (the blend catching up after a stall): not stuck.
+    gap = {};
+    float distance = 8.0f;
+    bool stuck = false;
+    for (uint32_t t = 0; t <= 600 && distance >= 3.0f; t += 16, distance -= 0.15f) stuck = stuck || ReplicaStuck(gap, distance, t);
+    CHECK(!stuck);
+    // Held against a wall while the driver rides on: stuck after ~350 ms, not before.
+    gap = {};
+    distance = 3.5f;
+    uint32_t t = 1000;
+    for (; t < 1300; t += 16, distance += 0.05f) CHECK(!ReplicaStuck(gap, distance, t));
+    for (; t < 1400; t += 16, distance += 0.05f) stuck = ReplicaStuck(gap, distance, t);
+    CHECK(stuck);
+    // Back within the gap: state cleared.
+    CHECK(!ReplicaStuck(gap, 1.0f, t));
+    CHECK(gap.since_ms == 0);
+}
+
 void TestVehicleBlend() {
     using ivcoop::common::Quat;
     using ivcoop::common::Vec3;
@@ -2780,6 +2804,7 @@ int main(int argc, char** argv) {
     TestDiagnosticLog();
     TestRemoteClock();
     TestVehicleBlend();
+    TestReplicaStuck();
     TestSharedWorldBasics();
     TestFriendlyFire();
     TestRevive();

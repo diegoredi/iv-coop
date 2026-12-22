@@ -237,6 +237,10 @@ private:
     void ApplySkinVoice(const std::string& skin);
     bool voice_changed_ = false; // the protagonist's voice was replaced: put it back with his skin
     bool female_pain_ = false;   // the pain voice is a woman's: back to a man's with a man's skin
+    // Riding in a partner's copy: not knocked off the bike nor thrown through the windscreen by bumps the
+    // copy takes here and the partner's real vehicle never took.
+    void ProtectLocalPassenger();
+    bool passenger_protected_ = false;
     common::Episode inventory_episode_ = common::Episode::Unknown;
     std::optional<uint32_t> respawn_death_ms_;
     std::optional<uint32_t> respawn_ready_ms_;

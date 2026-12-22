@@ -152,6 +152,30 @@ inline VehicleBlend BlendVehicleMotion(const common::Vec3& current, const common
     return {velocity, false, QuatAngleDegrees(current_rotation, target_rotation) > rotate_degrees};
 }
 
+// A healthy copy absorbs a gap within ~0.3 s (BlendVehicleMotion). One that stays over a few metres behind
+// without closing in is held by something the driver never hit (it went wide into a wall in a curve): place it
+// at the target rather than keep pushing it into the obstacle until the 15 m teleport.
+struct ReplicaGap {
+    uint32_t since_ms = 0; // when the gap was last seen shrinking (0 = no gap)
+    float best = 0.0f;     // gap at that moment: 0.5 m closer counts as progress
+};
+
+inline bool ReplicaStuck(ReplicaGap& state, float distance, uint32_t now_ms) {
+    constexpr float kGap = 3.0f;
+    constexpr float kProgress = 0.5f;
+    constexpr uint32_t kWindowMs = 350;
+    if (distance < kGap) {
+        state = {};
+        return false;
+    }
+    if (state.since_ms == 0 || now_ms < state.since_ms || distance < state.best - kProgress) {
+        state.since_ms = now_ms;
+        state.best = distance;
+        return false;
+    }
+    return now_ms - state.since_ms >= kWindowMs;
+}
+
 // Vehicle heading (radians, 0 = +Y, counter-clockwise about +Z), from its forward axis.
 inline float VehicleYaw(const common::Quat& rotation) {
     const auto forward = VehicleForward(rotation);

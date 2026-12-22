@@ -184,9 +184,19 @@ bool BlendReplicaCar(int32_t handle, const Vec3& pos, const common::Quat& rot, c
         !ReadCarWorldVelocity(handle, actual)) {
         return false;
     }
-    const auto blend = BlendVehicleMotion(current, actual, current_rot, pos, speed, rot, airborne);
+    auto blend = BlendVehicleMotion(current, actual, current_rot, pos, speed, rot, airborne);
     uint32_t now = 0;
     Invoke<void>(native::GET_GAME_TIMER, &now);
+    // A copy held by an obstacle the driver missed (it went wide into a wall in a curve) keeps pushing into it
+    // until the 15 m teleport, dragging its passengers through the crash: place it as soon as it stops closing in.
+    static std::unordered_map<int32_t, ReplicaGap> gaps;
+    if (gaps.size() > 256) gaps.clear();
+    const float gap = std::sqrt((pos.x - current.x) * (pos.x - current.x) + (pos.y - current.y) * (pos.y - current.y) +
+                                (pos.z - current.z) * (pos.z - current.z));
+    if (!blend.teleport && ReplicaStuck(gaps[handle], gap, now)) {
+        blend.teleport = true;
+        gaps[handle] = {};
+    }
     static std::unordered_map<int32_t, uint32_t> last_rotation_ms; // small orientation fixes at most 4x/s
     auto& last = last_rotation_ms[handle];
 
@@ -400,6 +410,7 @@ bool RageGameBridge::Refresh() {
     if (!local_ped_ || active == common::Episode::Unknown) return false;
     local_car_ = CurrentCar(local_ped_);
     TickLocalSkin();
+    ProtectLocalPassenger();
     if (!local_car_ && Invoke<bool>(native::IS_CHAR_GETTING_IN_TO_A_CAR, local_ped_).value_or(false)) {
         ReserveLocalVehicleEntry(true);
     }
@@ -2769,6 +2780,22 @@ std::vector<std::string> RageGameBridge::AvailableSkins() const {
 
 // CHANGE_PLAYER_MODEL gives the player a new ped: done only when nothing holds on to the old one (on foot,
 // in control, alive, no mission script running), and the weapons, health and armour move across.
+void RageGameBridge::ProtectLocalPassenger() {
+    // A partner's vehicle here is a copy pushed by the physics blend toward where the partner drives. When the
+    // copy clips a wall, a kerb or a car the real one missed, GTA IV threw the local passenger off the bike (or
+    // through the windscreen) for a crash that never happened in the partner's game. In a copy, stay seated: the
+    // partner's own game decides the real crashes.
+    const bool replica = local_car_ != 0 && std::ranges::any_of(vehicles_, [this](const auto& entry) {
+        return entry.second.replica && entry.second.handle == local_car_;
+    });
+    if (replica == passenger_protected_) return;
+    Invoke<void>(native::SET_CHAR_CAN_BE_KNOCKED_OFF_BIKE, local_ped_, !replica);
+    Invoke<void>(native::SET_CHAR_WILL_FLY_THROUGH_WINDSCREEN, local_ped_, !replica);
+    passenger_protected_ = replica;
+    common::logging::LogInfo(replica ? "Riding in a partner's vehicle: the local player stays seated through the copy's bumps."
+                    : "Left the partner's vehicle: bike falls and windscreen ejection back to normal.");
+}
+
 void RageGameBridge::TickLocalSkin() {
     const auto same = [](const std::string& a, const std::string& b) {
         return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
