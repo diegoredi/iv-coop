@@ -52,7 +52,7 @@ the handlers above were found.
   switched call (camera, HUD, wanted level); mission scripts that iterate players; **saving with extra
   `CPlayerInfo` slots** (remove them before any save: AGENTS.md rule 6); death/respawn flow for non-local players.
 
-## Stage A status (2026-12-22): implemented, not yet tested in game
+## Stage A status (2026-12-22): tested in game (rev. 54), the test player ignores its input
 
 - `src/game/player_peds.{hpp,cpp}`: creates game player 1 through the game's own `CreatePlayer` (data `{1,1}` =
   a network player, as IV-Network did), `SetupIntelligence(2)`, `PlacePlayer`; clears the first clone byte
@@ -67,3 +67,20 @@ the handlers above were found.
   range-checked). `ivcoop_tests` checks them against a real `GTAIV.exe` when `IVCOOP_GTAIV_EXE` names one.
 - Watch in game (the second-by-second `ivcoop-timeline.log` records it): does the test player climb, fight,
   take cover, enter cars; does the local camera/HUD/wanted level misbehave while its input runs.
+
+### Rev. 54 test result
+
+- Creation, removal and the input hook work without faults; `ProcessInput` ran ~60 times/s with the right
+  controls, yet the ped only stood still.
+- Likely cause (static analysis, to be confirmed in game): `Create` stops after `PlacePlayer`, but the game's
+  `CREATE_PLAYER` implementation goes on at `0xBB548E`:
+  1. `task = [ped+0xA80]->vtable[+0x1C]()` (the default task);
+  2. `0xB81480(this = [ped+0x224]+0x44, task, 4, 0)`: assigns it at default priority (`__thiscall`, `ret 0xC`);
+  3. `ped->vtable[+0xF4](200.0f, 0)` (health).
+  Without that task nothing turns the pad into movement. IV-Network assigned `CTaskComplexPlayerOnFoot` here too.
+- `GetPad(ped)` is `0xA2B350`: null when `+0x218` is set or `+0x219` is clear, else `0x8F69E0`, which returns an
+  empty pad when the local slot's `CPlayerInfo+0x4C8` (control-disabled flags) is non-zero or `ped+0xA70 == 1`.
+  Check these if the ped still ignores input once it has the task.
+- With data `{1,1}` the ped setup also skips `0xA2D490` (creates the player's group; only caller `0xA29A0A`).
+- The test player fell through the ground in a loop once the local player was ~268 m away, probably because
+  collision is only streamed near the local player.
