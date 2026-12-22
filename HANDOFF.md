@@ -16,14 +16,15 @@
 ---
 
 ## Último passo
-**2026-12-22 — Claude (Claude Code) — correção de posição do jogador de teste implementada, NÃO publicada e NÃO testada no jogo**
+**2026-12-22 — Claude (Claude Code) — correção de posição do jogador de teste publicada na rev. 58 (`0.1.57-phase3-beta`), NÃO testada no jogo**
+- **Publicado e verificado (assinatura + SHA pelas URLs públicas), a pedido do usuário:** GitHub `v0.1.57-rev58` (latest; asi `3f884eb0…`, sem IP), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`901ee623…`, com relay). Launcher sem mudança (2.1, revisão 3, `ec53489c…`). Arquivos em `dist/github/release-58/` e `dist/proxmox/beta-revision-58/`; notas em `.cache/rev58/notes.md`. Cache do CMake ficou com o relay.
 - **Como funciona (`src/game/path_follower.hpp`, código puro):** cada quadro de controles leva junto onde o jogador local estava, a câmera, o estado e o cômodo. 1 s depois o direcional é reapontado para esse ponto (direção no mundo, corrigida pela câmera atual); o jogo continua movendo e animando o boneco. Só mexe no direcional e no SPRINT; os outros botões passam intactos.
 - **Teleporte só em último caso:** preso por 1 s a mais de 1 m, ou a mais de 6 m (ou 2,5 m de altura) por 0,7 s; copia direção e cômodo daquele ponto. Nunca durante pulo, escalada, queda, briga, cobertura, natação ou carro, nem em cima do jogador local.
 - **Carro:** enquanto o jogador local dirige ou alguém está entrando, o boneco a pé fica parado (as teclas de dirigir o faziam andar, e andar podia cancelar a entrada no carro).
 - **Limites:** ele não corre mais que o jogador local, então fica até ~0,8 m atrás; durante brigas não há correção; o limite de 150 m e os 2 minutos continuam.
 - **Log:** a timeline ganhou `path:` (distância do ponto de 1 s antes, máximo e quantas vezes foi recolocado); `ivcoop.log` registra cada `put back on my path (stuck|too far)`.
 - **Verificado:** simulação a 30/60/144 FPS (desvio lateral < 0,35 m com a câmera girando), build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Os sinais do direcional batem com 27 segundos gravados das timelines.
-- **Próximo:** publicar a rev. 58 (se o usuário pedir); testar porta, escada, escalada, briga e carro. Depois, etapa B: enviar `ControlFrame` pela rede.
+- **Próximo:** o usuário testa a rev. 58 e a IA lê as linhas `path:` da timeline e os `put back on my path` do `ivcoop.log`: porta, escada, escalada, briga e carro. Depois, etapa B: enviar `ControlFrame` pela rede.
 
 ### Passo anterior — teste da rev. 57 no apartamento (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — teste da rev. 57 no apartamento lido: DENTRO funciona; a correção de cômodo da rev. 57 tinha um defeito e foi retirada (NÃO publicado, NÃO testado no jogo)**
@@ -422,7 +423,7 @@
 - **Nativas:** IDs em `src/game/signatures/native_ids.hpp`. Sempre tire os IDs do catálogo `NativeFunction/SC-CL` `bin/include/GTAIV/natives32.h` (assinaturas) / `consts32.h` (enums); eles **não** são hashes do nome.
 
 ## Testes pendentes no jogo (em aberto)
-**Protótipo etapa A + linha do tempo (repetir na rev. 56)** (sozinho, sem sessão; guardar `ivcoop.log` e `ivcoop-timeline.log`)
+**Protótipo etapa A + linha do tempo (repetir na rev. 58)** (sozinho, sem sessão; guardar `ivcoop.log` e `ivcoop-timeline.log`)
 - [x] (rev. 54, pelo log) F9 → `=`: aparece um segundo Niko 2 m à direita; log `Player peds ready`, `Player peds: game player 1 created`, `CPlayerPed::ProcessInput hooked`.
 - [ ] **FALHOU na rev. 54 (fica parado; ver "Último passo").** Ele repete andar, correr, pular, escalar, socar/chutar, agachar, cobertura 1 s depois (log `Test player: N input frames played` subindo). Anotar o que ele **não** repete.
 - [ ] Nada quebra no jogador local (câmera, HUD, controles) enquanto ele existe; some depois de 2 min ou com `=` de novo, sem travar.
@@ -572,6 +573,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — **Rev. 58 (`0.1.57-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.57-rev58` (asi `3f884eb0…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`901ee623…`); launcher sem mudança. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
 - 2026-12-22 — Claude — **Correção de posição do jogador de teste** (`path_follower.hpp`): direcional reapontado para o caminho do jogador local 1 s antes; teleporte só se preso/longe. Não publicada, não testada no jogo. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
 - 2026-12-22 — Claude — Teste da rev. 57 em interiores lido: dentro funciona; removida a marcação periódica de cômodo (marcava na calçada). Falta correção de posição. Não publicado. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
 - 2026-12-22 — Claude — 1º teste da rev. 57 lido: sem erro; jogador de teste andou junto no carro do usuário; interior ainda não testado. Nenhum código alterado.
