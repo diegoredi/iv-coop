@@ -84,3 +84,11 @@ the handlers above were found.
 - With data `{1,1}` the ped setup also skips `0xA2D490` (creates the player's group; only caller `0xA29A0A`).
 - The test player fell through the ground in a loop once the local player was ~268 m away, probably because
   collision is only streamed near the local player.
+
+### Fix (not yet tested in game)
+
+- `Create` now runs steps 1 and 2 after `PlacePlayer`. For any ped with `+0x219` set, the game gets the default
+  task the same way (`0x9E4F74`); the factory at `[ped+0xA80]` (vtable `0xED90C4`, slot `+0x1C` = `0xCBFF30`)
+  always builds the task class with vtable `0xE9EE14`, whose code region reads the player's pad.
+- Step 3 (health) is left out: the created ped already had 200.
+- The test player is removed beyond 150 m from the local player.

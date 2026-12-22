@@ -270,6 +270,12 @@ constexpr std::string_view kCreateCall = "66 C7 44 24 1C 00 01 E8";
 constexpr std::string_view kSetupCall = "6A 02 8B CB E8";
 // push edi (position); push ebx (ped); movss [edi+8],xmm0; call PlacePlayer.
 constexpr std::string_view kPlaceCall = "57 53 F3 0F 11 47 08 E8";
+// mov ecx,[ebx+source]; mov esi,[ebx+intelligence]; mov eax,[ecx]; add esp,10h; call [eax+slot]; push 0; push 4;
+// push eax; lea ecx,[esi+tasks]; call AssignTask.
+constexpr std::string_view kDefaultTask =
+    "8B 8B ? ? ? ? 8B B3 ? ? ? ? 8B 01 83 C4 10 FF 50 ? 6A 00 6A 04 50 8D 4E ? E8";
+// AssignTask: sub esp,18h; push ebx; push ebp; mov ebp,[esp+28h]; push esi; mov esi,[esp+28h]; push edi; mov edi,ecx.
+constexpr std::string_view kAssignTask = "83 EC 18 53 55 8B 6C 24 28 56 8B 74 24 28 57 8B F9";
 // FindPlayerPed: mov eax,[local]; cmp eax,-1; je; mov eax,[players+eax*4]; test; je; mov eax,[eax+ped]; ret.
 constexpr std::string_view kFindPlayerPed = "A1 ? ? ? ? 83 F8 FF 74 ? 8B 04 85 ? ? ? ? 85 C0 74 ? 8B 80 ? ? ? ? C3";
 // CreatePlayer: frame; mov esi,[ebp+0Ch] (index); cmp [players+esi*4],0; je; push esi; call RemovePlayer.
@@ -304,7 +310,7 @@ std::optional<PlayerAddresses> ResolvePlayerAddresses(
     const auto wrapper = FirstCallTarget(create_player_handler, 0x40, code, code_size);
     if (!wrapper || !in_code(*wrapper, 0x40) || !MatchesAt(*wrapper, kCreatePlayerWrapper, 14)) return std::nullopt;
     const auto impl = FirstCallTarget(*wrapper, 0x40, code, code_size);
-    if (!impl || !in_code(*impl, 0x100) || !MatchesAt(*impl, kCreatePlayerImpl, 10)) return std::nullopt;
+    if (!impl || !in_code(*impl, 0x140) || !MatchesAt(*impl, kCreatePlayerImpl, 10)) return std::nullopt;
 
     PlayerAddresses out;
     out.player_model = ReadOperand<const char*>(*impl + 5);
@@ -318,6 +324,17 @@ std::optional<PlayerAddresses> ResolvePlayerAddresses(
     out.create_player = RelCallTarget(*create + 7);
     out.setup_intelligence = RelCallTarget(*setup + 4);
     out.place_player = RelCallTarget(*place + 7);
+    const auto task = FindIn(*place, 0x40, kDefaultTask);
+    if (!task) return std::nullopt;
+    out.task_source_offset = ReadOperand<uint32_t>(*task + 2);
+    out.intelligence_offset = ReadOperand<uint32_t>(*task + 8);
+    out.default_task_slot = ReadOperand<uint8_t>(*task + 19);
+    out.task_manager_offset = ReadOperand<uint8_t>(*task + 27);
+    out.assign_task = RelCallTarget(*task + 28);
+    if (out.task_source_offset > 0x2000 || out.intelligence_offset > 0x2000 || out.default_task_slot % 4 != 0 ||
+        !in_code(out.assign_task, 17) || !MatchesAt(out.assign_task, kAssignTask, 17)) {
+        return std::nullopt;
+    }
     if (!in_code(out.get_model_index, 16) || !in_code(out.find_player_ped, 28) || !in_code(out.create_player, 30) ||
         !in_code(out.setup_intelligence, 16) || !in_code(out.place_player, 16) ||
         !in_image(reinterpret_cast<uintptr_t>(out.player_model), 8) ||

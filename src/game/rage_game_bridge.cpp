@@ -811,6 +811,8 @@ void RageGameBridge::ShowRemoteShot(RemotePed& ped, const Vec3& from, float head
 namespace {
 constexpr int kTestPlayerSlot = 1;
 constexpr uint32_t kTestPlayerLifetimeMs = 120000;
+// The game keeps the ground solid only around the local player: at ~268 m the test player fell through it.
+constexpr float kTestPlayerMaxDistance = 150.0f;
 } // namespace
 
 bool RageGameBridge::SetTestPlayer(bool enabled) {
@@ -865,6 +867,13 @@ void RageGameBridge::TickTestPlayer(uint32_t now) {
     if (player_peds::Broken()) return EndTestPlayer("engine fault, see above");
     if (!player_peds::Exists(kTestPlayerSlot) || !PedExists(test_player_.handle)) return EndTestPlayer("gone from the game");
     if (now >= test_player_.until_ms) return EndTestPlayer("2 minutes are up");
+    Vec3 here{};
+    Vec3 there{};
+    if (local_ped_ && Invoke<void>(native::GET_CHAR_COORDINATES, local_ped_, &here.x, &here.y, &here.z) &&
+        Invoke<void>(native::GET_CHAR_COORDINATES, test_player_.handle, &there.x, &there.y, &there.z) &&
+        std::hypot(here.x - there.x, here.y - there.y) > kTestPlayerMaxDistance) {
+        return EndTestPlayer("too far from you: the ground is not loaded there");
+    }
     PadFrame local{};
     if (player_peds::ReadLocalPad(local)) test_player_.controls.Push(now, local);
     if (const auto due = test_player_.controls.Next(now)) {

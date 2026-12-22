@@ -78,6 +78,13 @@ struct PlayerAddresses {
     uintptr_t remove_player = 0;     // void __cdecl (int index)
     uintptr_t setup_intelligence = 0; // void __thiscall CPed::(uint8_t kind) - 2 for players
     uintptr_t place_player = 0;      // bool __cdecl (CPlayerPed*, const float position[3])
+    // The default task, which turns the pad into movement; CREATE_PLAYER assigns it after PlacePlayer:
+    // task = [ped + task_source]->vtable[default_task_slot](); assign_task(&[ped + intelligence]->tasks, task, 4, 0).
+    size_t task_source_offset = 0;
+    size_t default_task_slot = 0;    // byte offset in the vtable
+    size_t intelligence_offset = 0;
+    size_t task_manager_offset = 0;  // within the intelligence
+    uintptr_t assign_task = 0;       // void __thiscall TaskManager::(task, int priority, bool)
     void** players = nullptr;        // CPlayerInfo* players[kMaxGamePlayers]
     int32_t* local_index = nullptr;  // index of the local player in `players`, -1 = none
     size_t info_ped_offset = 0;      // CPlayerInfo -> CPlayerPed*

@@ -23,6 +23,8 @@ using RemovePlayerFn = void(__cdecl*)(int);
 using PlacePlayerFn = bool(__cdecl*)(void*, const float*);
 // __thiscall emulated with __fastcall: `this` in ECX, EDX unused, stack arguments cleaned by the callee.
 using SetupIntelligenceFn = void(__fastcall*)(void*, void*, uint32_t);
+using DefaultTaskFn = void*(__fastcall*)(void*, void*);
+using AssignTaskFn = void(__fastcall*)(void*, void*, void*, int, int);
 using ProcessInputFn = void(__fastcall*)(void*, void*);
 
 sig::PlayerAddresses g_addr;
@@ -62,7 +64,7 @@ void* FindPlayerPedGuarded(uintptr_t find, DWORD* fault) noexcept {
 }
 
 void* CreateGuarded(const sig::PlayerAddresses* a, int slot, const float* position, size_t clone_flags,
-                    DWORD* fault) noexcept {
+                    bool* has_task, DWORD* fault) noexcept {
     __try {
         const int model = reinterpret_cast<GetModelIndexFn>(a->get_model_index)(a->player_model);
         // data[0] == 0 with data[1] != 0 would make this slot the local player (CreatePlayer writes the
@@ -74,6 +76,17 @@ void* CreateGuarded(const sig::PlayerAddresses* a, int slot, const float* positi
         reinterpret_cast<PlacePlayerFn>(a->place_player)(ped, position);
         // Both "network clone" bytes set make ProcessInput ignore the pad; clear the first, as for the local player.
         static_cast<uint8_t*>(ped)[clone_flags] = 0;
+        // Last step of the game's own CREATE_PLAYER: the default (on foot) task. Without it the ped reads its
+        // controls but nothing turns them into movement (seen in the rev. 54 test).
+        auto* const bytes = static_cast<uint8_t*>(ped);
+        void* const source = *reinterpret_cast<void**>(bytes + a->task_source_offset);
+        const auto* const vtable = *static_cast<const uint8_t* const*>(source);
+        void* const task = (*reinterpret_cast<const DefaultTaskFn*>(vtable + a->default_task_slot))(source, nullptr);
+        auto* const intelligence = *reinterpret_cast<uint8_t**>(bytes + a->intelligence_offset);
+        *has_task = task != nullptr;
+        if (task) {
+            reinterpret_cast<AssignTaskFn>(a->assign_task)(intelligence + a->task_manager_offset, nullptr, task, 4, 0);
+        }
         return ped;
     } __except (*fault = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
         return nullptr;
@@ -206,10 +219,17 @@ int32_t Create(int slot, const common::Vec3& position) {
     if (*g_addr.local_index == slot) return 0; // never the local player's slot
     alignas(16) const float where[4] = {position.x, position.y, position.z, 0.0f}; // the game passes an aligned vector
     DWORD fault = 0;
-    void* const ped = CreateGuarded(&g_addr, slot, where, g_input.clone_flags_offset, &fault);
+    bool has_task = false;
+    void* const ped = CreateGuarded(&g_addr, slot, where, g_input.clone_flags_offset, &has_task, &fault);
     if (!ped) {
-        if (fault) Fail("CreatePlayer", fault);
-        else g_error = "Player peds: CreatePlayer returned no ped.";
+        if (fault) {
+            Fail("CreatePlayer", fault);
+            // A half-made player would stay in the world reading the local player's controls.
+            DWORD ignored = 0;
+            if (g_addr.players[slot]) RemoveGuarded(g_addr.remove_player, slot, &ignored);
+        } else {
+            g_error = "Player peds: CreatePlayer returned no ped.";
+        }
         return 0;
     }
     g_slots[slot] = Slot{};
@@ -230,6 +250,8 @@ int32_t Create(int slot, const common::Vec3& position) {
     char text[160]{};
     std::snprintf(text, sizeof(text), "Player peds: game player %d created (ped handle %ld).", slot, static_cast<long>(handle));
     common::logging::LogInfo(text);
+    if (has_task) common::logging::LogInfo("Player peds: default on-foot task assigned.");
+    else common::logging::LogWarn("Player peds: the game gave no default task; the player will ignore its controls.");
     return handle;
 }
 

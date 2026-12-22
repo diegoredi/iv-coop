@@ -2181,6 +2181,11 @@ void TestPlayerSignaturesAgainstExe() {
         CHECK(resolved->remove_player == rebased(0x93EB70));
         CHECK(resolved->setup_intelligence == rebased(0x9F19C0));
         CHECK(resolved->place_player == rebased(0x93E380));
+        CHECK(resolved->assign_task == rebased(0xB81480));
+        CHECK(resolved->task_source_offset == 0xA80);
+        CHECK(resolved->default_task_slot == 0x1C);
+        CHECK(resolved->intelligence_offset == 0x224);
+        CHECK(resolved->task_manager_offset == 0x44);
         CHECK(reinterpret_cast<uintptr_t>(resolved->players) == rebased(0x11A8808));
         CHECK(reinterpret_cast<uintptr_t>(resolved->local_index) == rebased(0x1036F14));
         CHECK(resolved->info_ped_offset == 0x598);

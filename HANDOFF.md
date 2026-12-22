@@ -16,6 +16,15 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — correção do jogador de teste (tarefa padrão + distância); código pronto, NÃO publicado e NÃO testado no jogo**
+- **O usuário confirmou** ("Foi exatamente isso") o relato segundo a segundo do teste da rev. 54: a linha do tempo é confiável.
+- **Tarefa padrão:** `player_peds::Create` agora termina como o `CREATE_PLAYER` do jogo: pega a tarefa padrão do ped e a entrega com prioridade 4 (`assign_task`, `task_source_offset`, `default_task_slot`, `intelligence_offset`, `task_manager_offset` em `PlayerAddresses`, lidos por padrão de bytes). O próprio jogo usa o mesmo caminho para todo ped de jogador (`0x9E4F74`). Log esperado: `Player peds: default on-foot task assigned.`
+- **Falha no meio da criação:** o jogador pela metade é removido (antes ficaria no mundo lendo os controles locais).
+- **Distância:** o jogador de teste é removido a mais de 150 m do jogador local (caía pelo chão a ~268 m). Na etapa B, parceiro longe precisa de outra solução (congelar ou usar a posição da rede).
+- **Verificado:** build sem avisos, CTest 100% (3×), conferência contra o `GTAIV.exe` real, 42 pytest, FSD 0.
+- **Próximo:** publicar a rev. 55 (se o usuário pedir) e repetir o teste: ele anda, corre, pula, escala, briga, entra em carro?
+
+### Passo anterior — leitura do teste da rev. 54 (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — leitura do teste da rev. 54 (`ivcoop.log` + `ivcoop-timeline.log`, sozinho, 08:18–08:22): o jogador de teste nasce e recebe os controles, mas não obedece; causa provável achada, sem mudança de código**
 - **Funcionou:** endereços, gancho, criação (2×), remoção (por tecla e pelos 2 min), nenhuma falha do motor; a linha do tempo gravou os segundos do teste; ~60 quadros/s.
 - **Não funcionou:** o jogo leu a entrada do jogador de teste ~60×/s com os controles certos (1 s depois), e ele ficou `standing` o tempo todo: não andou, pulou, escalou, entrou em carro nem brigou. O único deslocamento (08:19:31–32, ~9 m, até 8,5 m/s) não combina com os controles; provável empurrão de um carro.
@@ -461,7 +470,7 @@
    - ~~velocidade linear e angular dos carros~~ (revs. 31–32);
    - ~~peds por velocidade~~ descartado (o deslocamento a pé vem da animação);
    - 3a ~~parceiro como player ped via nativa `CREATE_PLAYER`~~ (rev. 33; removido em 2026-12-22: a nativa do CE só cria o jogador local);
-   - **Etapa A (testada na rev. 54: falhou, falta a tarefa padrão; corrigir antes da etapa B):** jogador de teste local pelo `CreatePlayer` interno + troca de contexto no `ProcessInput` (ver "Último passo"). Testar: anda, corre, pula, **escala**, **briga**, entra em carro com os controles repetidos?
+   - **Etapa A (testada na rev. 54: falhou por falta da tarefa padrão; corrigida no código, falta testar no jogo antes da etapa B):** jogador de teste local pelo `CreatePlayer` interno + troca de contexto no `ProcessInput` (ver "Último passo"). Testar: anda, corre, pula, **escala**, **briga**, entra em carro com os controles repetidos?
    - **Etapa B (depois do teste A):** mandar os quadros do pad pela rede e usar um jogador real por parceiro (slots 1–3), no lugar do ped NPC. Câmera: o movimento a pé é relativo à câmera; o parceiro precisa mandar o rumo da câmera dele.
 2. Fase 2, restante:
    - ~~policiais do host atirando no convidado~~ (rev. 37, a pé; rev. 40, em carros);
@@ -506,6 +515,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — **Jogador de teste corrigido** (não publicado, não testado no jogo): recebe a tarefa padrão a pé ao ser criado; removido a mais de 150 m; criação que falha no meio é desfeita. Relato do teste da rev. 54 confirmado pelo usuário. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
 - 2026-12-22 — Claude — **Teste da rev. 54 analisado pelos logs:** jogador de teste criado e lendo os controles, mas parado (falta a tarefa padrão que o `CREATE_PLAYER` do jogo entrega em `0xBB548E`); cai pelo chão com o jogador local a mais de ~250 m. Causas por análise estática, não confirmadas no jogo. Só documentação.
 - 2026-12-22 — Claude — **Rev. 54 (`0.1.53-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.53-rev54` (latest; asi `c0cbff71…`, launcher-3 `ec53489c…` sem mudança), Proxmox `beta/v2/` (mesmos) e `beta/` legado (`2f914c33…`, com relay). Conteúdo: jogador de teste (F9 `=`) e `ivcoop-timeline.log`. Build sem avisos, CTest 3×, 42 pytest, FSD 0. **Não testada no jogo**; aguardando os dois logs do usuário.
 - 2026-12-22 — Claude — **Protótipo etapa A + linha do tempo** (não publicado): jogador de teste (F9 `=`) = jogador 1 real do jogo, alimentado com os controles locais 1 s depois pela troca de contexto no `CPlayerPed::ProcessInput` (vtable +0x74); endereços por padrões em `ce_1_2_0_59.cpp`, conferidos no exe real (`IVCOOP_GTAIV_EXE`); experimento `CREATE_PLAYER` antigo removido. Log `ivcoop-timeline.log` segundo a segundo (controles, ações incl. escalada/briga, posições, parceiros × o que mandaram, carros, FPS, sessão). Achado: flag `Climbing` nunca é enviada. Build sem avisos, CTest 3×, 42 pytest, FSD 0; **não testado no jogo**. Arquivos: `src/game/player_peds.*`, `player_pad.hpp`, `timeline_record.hpp`, `src/common/logging/timeline.*`.
