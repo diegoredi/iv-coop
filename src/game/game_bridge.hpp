@@ -130,6 +130,8 @@ public:
     // health and armour. Called every tick; repeats are free.
     virtual void SetLocalSkin(const std::string& /*model*/) {}
     virtual std::string WornSkin() const { return "PLAYER"; }
+    // Why the chosen skin is not worn yet: a locale key ("menu.skin_wait_*"), empty when nothing is pending.
+    virtual std::string SkinWaitReason() const { return {}; }
     // The active episode's skins that exist in its game files (IS_MODEL_IN_CDIMAGE), in manifest order.
     virtual std::vector<std::string> AvailableSkins() const { return {}; }
 

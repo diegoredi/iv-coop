@@ -75,6 +75,7 @@ public:
     bool ExperimentalPlayerPeds() const override { return player_peds_; }
     void SetLocalSkin(const std::string& model) override { wanted_skin_ = model.empty() ? "PLAYER" : model; }
     std::string WornSkin() const override { return worn_skin_; }
+    std::string SkinWaitReason() const override { return skin_wait_; }
     std::vector<std::string> AvailableSkins() const override;
     MissionStatus ReadMissionStatus() override;
     bool SkipCutscene() override;
@@ -231,6 +232,8 @@ private:
     std::string wanted_skin_ = "PLAYER";
     std::string worn_skin_ = "PLAYER";
     uint32_t next_skin_try_ms_ = 0;
+    std::string skin_wait_; // locale key of what holds the chosen skin back (logged when it changes)
+    void SetSkinWait(const char* reason);
     mutable common::Episode skins_episode_ = common::Episode::Unknown;
     mutable std::vector<std::string> available_skins_;
     void TickLocalSkin();

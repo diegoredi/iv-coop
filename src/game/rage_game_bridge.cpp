@@ -2796,25 +2796,39 @@ void RageGameBridge::ProtectLocalPassenger() {
                     : "Left the partner's vehicle: bike falls and windscreen ejection back to normal.");
 }
 
+void RageGameBridge::SetSkinWait(const char* reason) {
+    if (skin_wait_ == reason) return;
+    skin_wait_ = reason;
+    if (!skin_wait_.empty()) common::logging::LogInfo("Skin " + wanted_skin_ + " waiting: " + skin_wait_ + ".");
+}
+
 void RageGameBridge::TickLocalSkin() {
     const auto same = [](const std::string& a, const std::string& b) {
         return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
             return std::toupper(static_cast<unsigned char>(x)) == std::toupper(static_cast<unsigned char>(y));
         });
     };
-    if (same(wanted_skin_, worn_skin_) || game_time_ms_ < next_skin_try_ms_) return;
+    if (same(wanted_skin_, worn_skin_)) {
+        SetSkinWait("");
+        return;
+    }
+    if (game_time_ms_ < next_skin_try_ms_) return;
     next_skin_try_ms_ = game_time_ms_ + 250;
     const bool to_protagonist = same(wanted_skin_, "PLAYER");
     if (!to_protagonist && !episode_guard_.IsSkinAllowed(wanted_skin_)) {
         wanted_skin_ = worn_skin_;
+        SetSkinWait("");
         return;
     }
-    if (local_car_ || IsRespawning() || player_index_ < 0 || teleport_stage_ != 0 || revive_stage_ != 0 ||
-        Invoke<bool>(native::IS_CHAR_DEAD, local_ped_).value_or(true) ||
-        !Invoke<bool>(native::IS_PLAYER_CONTROL_ON, player_index_).value_or(false) ||
-        Invoke<bool>(native::GET_MISSION_FLAG).value_or(true)) return;
+    // Shown in F4 and logged: a skin that never goes on must say why (a host stayed the protagonist and
+    // nothing in either log told what held it back).
+    if (local_car_) return SetSkinWait("menu.skin_wait_vehicle");
+    if (IsRespawning() || player_index_ < 0 || teleport_stage_ != 0 || revive_stage_ != 0 ||
+        Invoke<bool>(native::IS_CHAR_DEAD, local_ped_).value_or(true)) return SetSkinWait("menu.skin_wait_busy");
+    if (Invoke<bool>(native::GET_MISSION_FLAG).value_or(true)) return SetSkinWait("menu.skin_wait_mission");
+    if (!Invoke<bool>(native::IS_PLAYER_CONTROL_ON, player_index_).value_or(false)) return SetSkinWait("menu.skin_wait_control");
     const auto hash = Invoke<uint32_t>(native::GET_HASH_KEY, to_protagonist ? "player" : wanted_skin_.c_str()).value_or(0);
-    if (!StreamModel(hash, native::IS_THIS_MODEL_A_PED)) return; // loading: try again shortly
+    if (!StreamModel(hash, native::IS_THIS_MODEL_A_PED)) return SetSkinWait("menu.skin_wait_loading"); // try again shortly
 
     struct Kept { uint32_t weapon; uint32_t ammo; };
     std::vector<Kept> weapons;
@@ -2828,7 +2842,7 @@ void RageGameBridge::TickLocalSkin() {
     Invoke<void>(native::GET_CHAR_HEALTH, local_ped_, &health);
     Invoke<void>(native::GET_CHAR_ARMOUR, local_ped_, &armour);
 
-    if (!Invoke<void>(native::CHANGE_PLAYER_MODEL, player_index_, hash)) return;
+    if (!Invoke<void>(native::CHANGE_PLAYER_MODEL, player_index_, hash)) return SetSkinWait("menu.skin_wait_failed");
     Invoke<void>(native::MARK_MODEL_AS_NO_LONGER_NEEDED, hash);
     int32_t ped = 0;
     Invoke<void>(native::GET_PLAYER_CHAR, player_index_, &ped);
@@ -2847,6 +2861,7 @@ void RageGameBridge::TickLocalSkin() {
         RefreshInvincibility();
     }
     worn_skin_ = to_protagonist ? "PLAYER" : wanted_skin_;
+    SetSkinWait("");
     common::logging::LogInfo("Skin worn: " + worn_skin_ + " (" + std::to_string(weapons.size()) + " weapon(s) kept).");
     ApplySkinVoice(worn_skin_);
 }

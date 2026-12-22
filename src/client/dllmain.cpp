@@ -291,13 +291,17 @@ public:
         {
             // F4 skin picker (works with the F9 menu open or closed).
             const auto skins = bridge_->AvailableSkins();
+            // The picker opens on the chosen skin; "(worn)" marks the one actually on the character, which
+            // differs while the change waits (in a car, on a mission...): the reason is shown under the list.
             const auto& chosen = runtime_.LocalSkin();
-            size_t worn = 0;
+            const auto on = bridge_->WornSkin();
+            size_t selected = 0, worn = skins.size();
             for (size_t i = 0; i < skins.size(); ++i) {
-                if (_stricmp(skins[i].c_str(), chosen.c_str()) == 0) worn = i;
+                if (_stricmp(skins[i].c_str(), chosen.c_str()) == 0) selected = i;
+                if (_stricmp(skins[i].c_str(), on.c_str()) == 0) worn = i;
             }
-            if (const auto pick = menu_.ReadSkinPicker(skins.size(), worn)) runtime_.ChooseSkin(skins[*pick]);
-            menu_.DrawSkinPicker(skins, worn);
+            if (const auto pick = menu_.ReadSkinPicker(skins.size(), selected)) runtime_.ChooseSkin(skins[*pick]);
+            menu_.DrawSkinPicker(skins, worn, bridge_->SkinWaitReason());
         }
         const auto action = menu_.ReadAction();
         if (!menu_.IsOpen()) {

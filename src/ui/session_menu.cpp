@@ -202,7 +202,7 @@ std::optional<size_t> SessionMenu::ReadSkinPicker(size_t count, size_t worn) {
     return std::nullopt;
 }
 
-void SessionMenu::DrawSkinPicker(const std::vector<std::string>& skins, size_t worn) const {
+void SessionMenu::DrawSkinPicker(const std::vector<std::string>& skins, size_t worn, const std::string& wait) const {
     if (!skin_open_ || skins.empty()) return;
     const auto label = [this](const std::string& model) {
         const auto key = "menu.skin." + model;
@@ -221,6 +221,7 @@ void SessionMenu::DrawSkinPicker(const std::vector<std::string>& skins, size_t w
         if (i == worn) row += "  (" + locale_.Get("menu.skin_worn") + ")";
         DrawLine(y, row, offset == 0 ? common::PlayerColor{255, 255, 255, 255} : common::PlayerColor{170, 170, 170, 255});
     }
+    if (!wait.empty()) DrawLine(y, locale_.Get("menu.skin_pending") + ": " + locale_.Get(wait), {255, 140, 90, 255});
     DrawLine(y, locale_.Get("menu.skin_hint"));
     DrawLine(y, locale_.Get("menu.skin_save_warning"), {255, 200, 80, 255});
 }
