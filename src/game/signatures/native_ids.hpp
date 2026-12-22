@@ -202,6 +202,7 @@ inline constexpr uint32_t SET_LOCAL_PLAYER_VOICE = 0x07092DC4;
 inline constexpr uint32_t SET_OBJECT_INITIAL_ROTATION_VELOCITY = 0x1C7C4B89;
 inline constexpr uint32_t SET_PARKED_CAR_DENSITY_MULTIPLIER = 0x010C7044;
 inline constexpr uint32_t SET_PED_DENSITY_MULTIPLIER = 0x540F2DF7;
+inline constexpr uint32_t SET_POLICE_IGNORE_PLAYER = 0x619D51D3;
 inline constexpr uint32_t SET_PLAYER_CONTROL = 0x1A6203EA;
 inline constexpr uint32_t SET_PLAYER_INVINCIBLE = 0x7E9E02E1;
 inline constexpr uint32_t SET_RANDOM_CAR_DENSITY_MULTIPLIER = 0x073505E0;
@@ -238,6 +239,7 @@ inline constexpr uint32_t TASK_JUMP = 0x5E97106E;
 inline constexpr uint32_t TASK_LEAVE_CAR = 0x6B85214E;
 inline constexpr uint32_t TASK_LEAVE_CAR_IMMEDIATELY = 0x7BFB484F;
 inline constexpr uint32_t TASK_PUT_CHAR_DIRECTLY_INTO_COVER = 0x1FDD4860;
+inline constexpr uint32_t WARP_CHAR_FROM_CAR_TO_COORD = 0x6A77506A;
 inline constexpr uint32_t WARP_CHAR_INTO_CAR = 0x73D3504A;
 inline constexpr uint32_t WARP_CHAR_INTO_CAR_AS_PASSENGER = 0x172376FE;
 

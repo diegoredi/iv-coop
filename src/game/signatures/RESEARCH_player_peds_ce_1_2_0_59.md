@@ -120,3 +120,14 @@ the handlers above were found.
 - `MOVE_LEFT/RIGHT/UP/DOWN` (12-15) are separate controls, 128 = off to 255 = full (keyboard, from the recorded timelines).
 - Character heading = camera yaw (`GET_CAM_ROT`) + stick angle, counter-clockwise: up 0, left +90 (left+up seen as +45).
 - `SET_CHAR_COORDINATES_NO_OFFSET` (`0xBAB730` -> `0x94E830`) places the ped through its vtable slot `+0x7C`.
+
+### Rev. 58 test result and stage B
+
+- The test player followed the path through doors and stairs. A jump played 2.7 m before the wall left it hanging.
+- `CPlayerPed::GetPad` (`0xA2B350`, 105 callers, among them vehicles) returns the LOCAL player's pad for our players
+  (`+0x218` clear, `+0x219` set). About two thirds of the callers do not check for null, so setting `+0x218` outside
+  `ProcessInput` is not an option: `GetPad` is hooked and answers with each slot's own pad.
+- `CHANGE_PLAYER_MODEL` (`0xBB3130` -> `0x941A90`) recreates the ped with the ped's own two flags as `data`. Ours are
+  `{0, 1}`, and `CreatePlayer` then makes that slot the local player: never call it on them. The skin is chosen at creation.
+- `SET_POLICE_IGNORE_PLAYER`, `CLEAR_WANTED_LEVEL` and `SET_PLAYER_INVINCIBLE` do use the player index (`0x93FBE0`).
+- `WARP_CHAR_FROM_CAR_TO_COORD` (`0xBAE5C0`) takes a character out of a car at once: used before a car is deleted.

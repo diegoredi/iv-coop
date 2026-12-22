@@ -490,6 +490,54 @@ bool DecodePlayerSnapshot(const uint8_t* data, size_t size, PlayerSnapshotMsg& o
     return r.Remaining() == 0;
 }
 
+std::vector<uint8_t> EncodePlayerControls(const PlayerControlsMsg& msg) {
+    const auto angle = [](float degrees) { // hundredths of a degree, 0..35999
+        const float turn = degrees - 360.0f * std::floor(degrees / 360.0f);
+        return static_cast<uint16_t>(std::lround(turn * 100.0f) % 36000);
+    };
+    const size_t count = std::min(msg.frames.size(), kMaxControlFrames);
+    ByteWriter w;
+    w.WriteU8(msg.player_id);
+    w.WriteU8(static_cast<uint8_t>(count));
+    for (size_t i = msg.frames.size() - count; i < msg.frames.size(); ++i) {
+        const auto& f = msg.frames[i];
+        w.WriteU32(f.time_ms);
+        w.WriteU32(f.buttons);
+        for (const uint8_t axis : f.axes) w.WriteU8(axis);
+        w.WriteVec3(f.position);
+        w.WriteU16(static_cast<uint16_t>(std::lround(std::clamp(f.speed, 0.0f, 600.0f) * 100.0f))); // cm/s
+        w.WriteU16(angle(f.heading_deg));
+        w.WriteU16(angle(f.camera_deg));
+        w.WriteBool(f.has_camera);
+        w.WriteU16(f.states);
+        w.WriteU32(f.room_key);
+    }
+    return FramePacket(PacketType::PlayerControls, w.Data());
+}
+
+bool DecodePlayerControls(const uint8_t* data, size_t size, PlayerControlsMsg& out) {
+    ByteReader r(data, size);
+    uint8_t count = 0;
+    if (!r.ReadU8(out.player_id) || !r.ReadU8(count) || out.player_id >= kMaxPlayers || count == 0 ||
+        count > kMaxControlFrames) return false;
+    out.frames.assign(count, {});
+    for (auto& f : out.frames) {
+        uint16_t speed = 0, heading = 0, camera = 0;
+        if (!r.ReadU32(f.time_ms) || !r.ReadU32(f.buttons)) return false;
+        for (auto& axis : f.axes) {
+            if (!r.ReadU8(axis)) return false;
+        }
+        if (!r.ReadVec3(f.position) || !r.ReadU16(speed) || !r.ReadU16(heading) || !r.ReadU16(camera) ||
+            !r.ReadBool(f.has_camera) || !r.ReadU16(f.states) || !r.ReadU32(f.room_key)) return false;
+        if (!std::isfinite(f.position.x) || !std::isfinite(f.position.y) || !std::isfinite(f.position.z) ||
+            heading >= 36000 || camera >= 36000) return false;
+        f.speed = static_cast<float>(speed) / 100.0f;
+        f.heading_deg = static_cast<float>(heading) / 100.0f;
+        f.camera_deg = static_cast<float>(camera) / 100.0f;
+    }
+    return r.Remaining() == 0;
+}
+
 std::vector<uint8_t> EncodeVehicleSnapshot(const VehicleSnapshotMsg& msg) {
     ByteWriter w;
     w.WriteU32(msg.vehicle_net_id);

@@ -279,6 +279,8 @@ constexpr std::string_view kAssignTask = "83 EC 18 53 55 8B 6C 24 28 56 8B 74 24
 // CPlayerPed::CreateGroup: esi=this; eax=[esi+info]; ecx = eax ? eax+70h : 0; cmp [ecx+group],0; jl.
 constexpr std::string_view kCreateGroup =
     "56 8B F1 8B 86 ? ? ? ? 85 C0 74 05 8D 48 70 EB 02 33 C9 83 B9 ? ? ? ? 00 7C";
+// CPlayerPed::GetPad: cmp [ecx+clone],0; jne null; cmp [ecx+clone+1],0; jne GetLocalPad; null: xor eax,eax; ret.
+constexpr std::string_view kGetPedPad = "80 B9 ? ? ? ? 00 75 0D 80 B9 ? ? ? ? 00 0F 85 ? ? ? ? 33 C0 C3";
 // FindPlayerPed: mov eax,[local]; cmp eax,-1; je; mov eax,[players+eax*4]; test; je; mov eax,[eax+ped]; ret.
 constexpr std::string_view kFindPlayerPed = "A1 ? ? ? ? 83 F8 FF 74 ? 8B 04 85 ? ? ? ? 85 C0 74 ? 8B 80 ? ? ? ? C3";
 // CreatePlayer: frame; mov esi,[ebp+0Ch] (index); cmp [players+esi*4],0; je; push esi; call RemovePlayer.
@@ -350,6 +352,13 @@ std::optional<PlayerAddresses> ResolvePlayerAddresses(
         return std::nullopt; // must be the only match
     }
     out.create_group = *group;
+    const auto ped_pad = ScanPattern(code, code_size, kGetPedPad);
+    if (!ped_pad || ScanPattern(reinterpret_cast<const uint8_t*>(*ped_pad + 1), text + code_size - *ped_pad - 1, kGetPedPad)) {
+        return std::nullopt;
+    }
+    out.get_ped_pad = *ped_pad;
+    out.get_ped_pad_flags = ReadOperand<uint32_t>(*ped_pad + 2);
+    if (ReadOperand<uint32_t>(*ped_pad + 11) != out.get_ped_pad_flags + 1) return std::nullopt;
     out.local_index = ReadOperand<int32_t*>(out.find_player_ped + 1);
     out.players = ReadOperand<void**>(out.find_player_ped + 13);
     out.info_ped_offset = ReadOperand<uint32_t>(out.find_player_ped + 23);

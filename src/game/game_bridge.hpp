@@ -45,6 +45,12 @@ public:
         float pitch_rad,
         uint16_t anim_flags
     ) = 0;
+    // The local player's controls this frame, to be sent to the partners (time_ms is left to the caller).
+    virtual bool ReadLocalControls(common::protocol::PlayerControlFrame&) { return false; }
+    // Controls received from a partner: its character becomes a real game player driven by them. `receive_ms`:
+    // steady clock. Without them it stays a pedestrian moved by the snapshots.
+    virtual void ApplyRemoteControls(common::PlayerId, const std::vector<common::protocol::PlayerControlFrame>&,
+                                     uint64_t /*receive_ms*/) {}
     virtual void DespawnRemotePed(common::PlayerId player_id) = 0;
     virtual bool HasRemotePed(common::PlayerId) const { return true; }
     virtual void ApplyRemoteVehicle(

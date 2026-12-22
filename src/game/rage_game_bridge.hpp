@@ -1,5 +1,6 @@
 #pragma once
 
+#include "game/control_playback.hpp"
 #include "game/episode_guard.hpp"
 #include "game/game_bridge.hpp"
 #include "game/path_follower.hpp"
@@ -36,6 +37,9 @@ public:
     bool SpawnRemotePed(common::PlayerId id, const std::string& model, const common::Vec3& pos, float heading) override;
     void UpdateRemotePed(common::PlayerId id, const common::Vec3& pos, const common::Vec3& speed,
                          float heading, float pitch, uint16_t flags) override;
+    bool ReadLocalControls(common::protocol::PlayerControlFrame& out) override;
+    void ApplyRemoteControls(common::PlayerId id, const std::vector<common::protocol::PlayerControlFrame>& frames,
+                             uint64_t receive_ms) override;
     void DespawnRemotePed(common::PlayerId id) override;
     bool HasRemotePed(common::PlayerId id) const override;
     void ApplyRemoteVehicle(common::EntityNetId id, const std::string& model, const common::Vec3& pos,
@@ -124,7 +128,44 @@ private:
         uint32_t emptied_weapon = 0;  // weapon left without ammo by the drive-by, refilled on foot
         uint32_t last_driveby_ms = 0;
         common::Vec3 last_driveby_target{};
+        int slot = 0;                 // game player slot (a real player driven by the partner's controls), 0 = pedestrian
+        bool frozen = false;          // real player held in place: too far for the ground to be loaded, or hidden
+        uint32_t last_frozen_move_ms = 0;
+        bool police_ignore = false;
+        bool start_on_path = true;    // just created or let go: first put exactly where the partner is, room included
+        uint32_t wrong_room_since_ms = 0;
+        PathFollower follower;
+        float gap = 0.0f;             // to where the partner was at the frame being played
+        float max_gap = 0.0f;         // this second
+        uint32_t placed = 0;          // times it had to be put on the path
     };
+    // A partner's controls outlive its character (respawn, new skin).
+    struct PartnerControls {
+        ControlPlayback playback{kPartnerPlaybackDelayMs};
+        uint64_t last_ms = 0;         // steady clock, last packet
+        bool failed = false;          // its game player could not be created: stays a pedestrian this session
+    };
+    static constexpr uint32_t kPartnerPlaybackDelayMs = 120; // covers the network's jitter
+    std::array<PartnerControls, common::kMaxPlayers> partner_controls_{};
+    // Real players no longer wanted: hidden, deleted a moment later (the game may still be drawing them).
+    struct LeavingPlayer {
+        int slot = 0;
+        int32_t handle = 0;
+        uint32_t remove_ms = 0;
+    };
+    std::vector<LeavingPlayer> leaving_players_;
+    bool WantsRealPlayer(common::PlayerId id) const;
+    int FreePlayerSlot() const;
+    void TickPartnerPlayers(uint32_t now);
+    void DropPartnerPlayers(); // the world is gone: no waiting
+    // Plays the partner's controls on its character; false when there is nothing to play yet.
+    bool SteerPartner(common::PlayerId id, PartnerRole role);
+    void FreezePartner(RemotePed& ped, bool freeze);
+    void PlaceOnPath(int32_t handle, const PathSample& to);
+    void EnterRoom(int32_t handle, uint32_t room_key); // 0 = outside
+    void TakePlayersOutOf(int32_t car);
+    int32_t guarded_health_ = 0; // the local player's health: hits by partners' characters are undone
+    void UndoPartnerHits();
 
     struct Vehicle {
         int32_t handle = 0;
@@ -225,7 +266,7 @@ private:
         RoomInfo room;                 // as last logged
         int32_t leaving = 0;    // the hidden ped until it is deleted
         uint32_t remove_ms = 0; // != 0: ended and hidden, waiting to be deleted
-        DelayedStream<ControlFrame> controls{1000};
+        ControlPlayback controls{1000};
         PathFollower follower;
         float gap = 0.0f;     // to where I was a second ago, now
         float max_gap = 0.0f; // this second

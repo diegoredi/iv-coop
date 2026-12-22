@@ -93,6 +93,10 @@ struct PlayerAddresses {
     size_t info_ped_offset = 0;      // CPlayerInfo -> CPlayerPed*
     uint8_t* pad = nullptr;          // the player's CPad (pad 0)
     size_t pad_size = 0;
+    // CPad* __thiscall CPlayerPed::GetPad(): where vehicles and on-foot tasks read a player's controls. For a
+    // non-local player it returns the local player's pad.
+    uintptr_t get_ped_pad = 0;
+    size_t get_ped_pad_flags = 0;    // the clone flag it checks (must be the one of ProcessInput)
 };
 inline constexpr int kMaxGamePlayers = 32;
 

@@ -834,6 +834,7 @@ void CoopRuntime::Disconnect() {
     peer_connections_ = {};
     peer_rejected_ = {};
     rejected_vehicle_seat_.reset();
+    local_controls_.Clear();
 
     for (common::PlayerId id : player_sync_.ActiveRemotePlayerIds()) {
         bridge_->DespawnRemotePed(id);
@@ -1054,6 +1055,20 @@ void CoopRuntime::TickMainThread() {
 
     if (state == features::session::ConnectionState::Hosting ||
         state == features::session::ConnectionState::Connected) {
+        // The local controls, every frame; sent at about 30 Hz with the last few frames again.
+        common::protocol::PlayerControlFrame controls;
+        if (session_.ConnectedPlayerCount() > 1 && bridge_->ReadLocalControls(controls)) {
+            controls.time_ms = static_cast<uint32_t>(now_ms);
+            local_controls_.Add(controls);
+            if (local_controls_.Due(now_ms)) {
+                const auto bytes = common::protocol::EncodePlayerControls(local_controls_.Build(session_.LocalPlayerId()));
+                if (transport_.IsHost()) {
+                    SendToSession(common::protocol::NetChannel::UnreliableSequenced, bytes);
+                } else {
+                    transport_.Send(0, common::protocol::NetChannel::UnreliableSequenced, bytes);
+                }
+            }
+        }
         // Send local player snapshots at about 30 Hz.
         if (player_sync_.ShouldSendLocalSnapshot(now_ms)) {
             SyncLocalVehicle(now_ms);
@@ -1374,7 +1389,8 @@ void CoopRuntime::HandlePacketOnMainThread(const net::RawPacket& pkt, uint64_t r
     const bool hosting = transport_.IsHost();
     const auto peer = session_.GetSlotByPeer(pkt.peer_id);
     const bool handshake = hdr.type == PacketType::HandshakeRequest || hdr.type == PacketType::HandshakeResponse;
-    const bool sequenced = hdr.type == PacketType::PlayerSnapshot || hdr.type == PacketType::VehicleSnapshot ||
+    const bool sequenced = hdr.type == PacketType::PlayerSnapshot || hdr.type == PacketType::PlayerControls ||
+                           hdr.type == PacketType::VehicleSnapshot ||
                            hdr.type == PacketType::PingProbe || hdr.type == PacketType::WorldPedBatch;
     if (pkt.channel != (sequenced ? NetChannel::UnreliableSequenced : NetChannel::ReliableOrdered)) return;
     if (!handshake) {
@@ -1697,6 +1713,18 @@ void CoopRuntime::HandlePacketOnMainThread(const net::RawPacket& pkt, uint64_t r
             if (snap.player_id < timeline_player_snapshots_.size()) ++timeline_player_snapshots_[snap.player_id];
             if (hosting) {
                 SendToSession(NetChannel::UnreliableSequenced, common::protocol::EncodePlayerSnapshot(snap), pkt.peer_id);
+            }
+            break;
+        }
+        case PacketType::PlayerControls: {
+            common::protocol::PlayerControlsMsg controls;
+            if (!common::protocol::DecodePlayerControls(payload, payload_size, controls)) break;
+            if (!canReceivePlayer(controls.player_id) || !std::ranges::all_of(controls.frames, [](const auto& frame) {
+                    return IsValidMotion(frame.position, {});
+                })) break;
+            bridge_->ApplyRemoteControls(controls.player_id, controls.frames, receive_time_ms);
+            if (hosting) {
+                SendToSession(NetChannel::UnreliableSequenced, common::protocol::EncodePlayerControls(controls), pkt.peer_id);
             }
             break;
         }

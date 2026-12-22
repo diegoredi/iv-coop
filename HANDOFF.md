@@ -16,6 +16,20 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — ETAPA B: o parceiro vira um jogador real do jogo, movido pelos comandos que ele envia. NÃO publicado, NÃO testado no jogo**
+- **Rede:** pacote novo `PlayerControls` (22, canal 1), ~30 Hz, com os últimos 8 quadros de comandos (cada quadro viaja em vários pacotes; perder um pacote não perde uma tecla). Host retransmite. Versão do protocolo continua 5: quem não envia comandos (revisão antiga) aparece como o boneco de antes. `PlayerSnapshot` continua para arma, mira, vida e veículo.
+- **Envio:** `control_history.hpp` (features/player_sync) + `control_codec.hpp` (game): só 30 botões e 10 eixos de andar, lutar e dirigir; celular, câmera, buzina e rádio não vão.
+- **Recepção:** `control_playback.hpp` reproduz 120 ms depois, no ritmo de quem enviou; `path_follower.hpp` corrige a posição. Cada parceiro ocupa um slot de jogador 1–3 (`rage_game_bridge.cpp`, `SteerPartner`, `SpawnRemotePed`), com a skin dele.
+- **Escalada atrasada (defeito 1 da rev. 58):** o pulo espera (até 0,7 s) o boneco chegar ao ponto onde foi apertado; se ficar pendurado, ele se puxa e, em 2,5 s, é recolocado.
+- **Descoberta:** veículos e várias tarefas leem os controles por `CPlayerPed::GetPad` (`0xA2B350`), que para um jogador não local devolvia o controle DO JOGADOR LOCAL. Agora é interceptada (MinHook) e devolve o controle de cada um.
+- **Continua por tarefas/eventos (como antes):** mirar e atirar, cobertura, agachar, queda, entrar e sair de carro. Socos do parceiro na cópia não tiram vida do jogador local (só o evento de dano conta).
+- **Longe (> 120 m) ou escondido em cena:** o jogador é congelado e segue só a posição. Falha no motor: volta ao boneco de antes.
+- **Jogador de teste (F9, `=`):** usa agora o mesmo código da rede, com 1 s de atraso; o ENTER para sair do carro não manda mais o clone correr para outro (defeito 2). O defeito 3 (carona do clone) continua aberto; o parceiro usa os eventos de assento.
+- **Log:** a timeline mostra, por parceiro, `real player N by their controls` (distância do caminho, vezes recolocado, espera) ou `pedestrian copy`.
+- **Verificado:** build sem avisos, CTest 3×, exe real (inclui `GetPad`), 42 pytest, FSD 0; simulações com perda de 10%, atraso variável, 30/60/144 FPS e escalada 2,7 m atrás; sessão local com 3 jogadores.
+- **Próximo:** publicar a rev. 59 se o usuário pedir; teste a dois (OS DOIS precisam da mesma revisão): andar, escalar, brigar, prédio, carro como motorista e carona, tiro, skin.
+
+### Passo anterior — teste da rev. 58 lido (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — teste da rev. 58 lido: o jogador de teste SEGUE o caminho (portas, escada, outro prédio); 3 defeitos encontrados, nenhum código alterado ainda**
 - **Teste (10:06:32–10:08:36, sozinho):** sem erro. Saiu do apartamento pela escada e atravessou o segundo prédio sem teleporte. Distância do ponto de 1 s antes: em geral 0,1–0,8 m dentro do apartamento; cresceu para 2–3 m correndo na rua (ele não corre mais que o jogador local, então nunca recupera).
 - **Defeito 1, escalada (10:07:01–07):** chegou ~2,7 m atrasado, recebeu o pulo antes de alcançar o muro, agarrou-se e ficou pendurado ~3 s até ser recolocado (8,2 m). Correção proposta: segurar a reprodução dos controles enquanto ele está atrasado (atraso extra limitado) e recuperar quando o jogador local parar, para as ações acontecerem no lugar certo.
@@ -537,7 +551,7 @@
    - ~~peds por velocidade~~ descartado (o deslocamento a pé vem da animação);
    - 3a ~~parceiro como player ped via nativa `CREATE_PLAYER`~~ (rev. 33; removido em 2026-12-22: a nativa do CE só cria o jogador local);
    - **Etapa A (testada na rev. 54: falhou por falta da tarefa padrão; corrigida no código, falta testar no jogo antes da etapa B):** jogador de teste local pelo `CreatePlayer` interno + troca de contexto no `ProcessInput` (ver "Último passo"). Testar: anda, corre, pula, **escala**, **briga**, entra em carro com os controles repetidos?
-   - **Etapa B (depois do teste A):** mandar os quadros do pad pela rede e usar um jogador real por parceiro (slots 1–3), no lugar do ped NPC. Câmera: o movimento a pé é relativo à câmera; o parceiro precisa mandar o rumo da câmera dele.
+   - **Etapa B (feita no código em 2026-12-22, falta testar no jogo a dois; ver "Último passo"):** mandar os quadros do pad pela rede e usar um jogador real por parceiro (slots 1–3), no lugar do ped NPC. Câmera: o movimento a pé é relativo à câmera; o parceiro precisa mandar o rumo da câmera dele.
 2. Fase 2, restante:
    - ~~policiais do host atirando no convidado~~ (rev. 37, a pé; rev. 40, em carros);
    - ~~explosões~~ (rev. 37; falta o voo do projétil e a animação de arremesso);
@@ -559,6 +573,7 @@
 6. Seguir o roadmap do `MASTER_PROMPT.md` e do `docs/FEATURE_PARITY_MATRIX.md`.
 
 ## Pendências conhecidas
+- **Etapa B, riscos a observar no teste a dois:** tarefas de mira/cobertura num jogador real (só foram usadas em pedestres); jogador real dirigindo o carro réplica com os próprios comandos; dano dobrado de soco num pedestre do host quando a mensagem chega antes do golpe; salvar o jogo com jogadores extras criados (o launcher copia os saves antes de abrir o jogo).
 - **CT103 em DHCP (resolvido no roteador em 2026-12-21; feeds e relay funcionam pela URL pública):** mudou de endereço e o encaminhamento de portas do roteador ficou apontando para o antigo; feed e relay fora do ar. O endereço antigo já foi pego por outro aparelho, então **não** fixe o CT103 nele: aponte os encaminhamentos para o endereço novo e reserve-o no roteador (ver "Último passo").
 - **Crash do host ao entrar um parceiro (rev. 25):** provavelmente resolvido (a guarda SEH da rev. 26 e a troca da nativa `0x6C321179` na rev. 27). Neste PC, como convidado, as entradas das revs. 29 e 30 seguiram normalmente; falta confirmar pelo log do lado do host.
 - **Queda da sessão na rev. 30 (2026-12-20 01:03):** o convidado registrou `Lost connection to host` cerca de 3,5 min após entrar. Precisa do `ivcoop.log` do host.
@@ -581,6 +596,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — **Etapa B: parceiro como jogador real movido por comandos da rede**, escalada que espera o muro, `GetPad` interceptada — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — Teste da rev. 58 lido: segue o caminho por portas, escada e prédio sem teleporte; defeitos na escalada (atraso), no ENTER ao sair do carro e na carona. Nenhum código alterado.
 - 2026-12-22 — Claude — **Rev. 58 (`0.1.57-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.57-rev58` (asi `3f884eb0…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`901ee623…`); launcher sem mudança. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
 - 2026-12-22 — Claude — **Correção de posição do jogador de teste** (`path_follower.hpp`): direcional reapontado para o caminho do jogador local 1 s antes; teleporte só se preso/longe. Não publicada, não testada no jogo. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.

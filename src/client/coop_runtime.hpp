@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/types.hpp"
+#include "features/player_sync/control_history.hpp"
 #include "features/player_sync/player_sync_service.hpp"
 #include "features/session/session_service.hpp"
 #include "features/vehicle_sync/vehicle_sync_service.hpp"
@@ -149,6 +150,7 @@ private:
 
     features::session::SessionService session_;
     features::player_sync::PlayerSyncService player_sync_;
+    features::player_sync::ControlHistory local_controls_; // to send: drives our character in the partners' games
     features::vehicle_sync::VehicleSyncService vehicle_sync_;
     ui::OverlayManager overlay_;
 

@@ -28,6 +28,7 @@ enum class PacketType : uint16_t {
     PlayerReviveEvent = 19,
     PlayerSkinChange = 20,
     PlayerSpawnPoint = 21,
+    PlayerControls = 22,    // PlayerControlsMsg: the buttons that drive the partner's character
 
     VehicleSnapshot = 32,
     VehicleOccupancyEvent = 33,

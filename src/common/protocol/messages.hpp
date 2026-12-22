@@ -3,6 +3,7 @@
 #include "common/protocol/packet_types.hpp"
 #include "common/types.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -225,6 +226,29 @@ struct PlayerSnapshotMsg {
     int8_t seat_index = -1;         // -1 = none, 0 = driver, 1+ = passenger
 };
 
+// One moment of a player's controls and where they were pressed. Same protocol version: a build without this
+// packet ignores it and keeps showing the partner from its snapshots.
+inline constexpr size_t kControlAxes = 10;
+struct PlayerControlFrame {
+    uint32_t time_ms = 0;                     // sender clock, low 32 bits
+    uint32_t buttons = 0;                     // which control each bit is: game/control_codec.hpp
+    std::array<uint8_t, kControlAxes> axes{}; // sticks and pedals
+    Vec3 position{};
+    float speed = 0.0f;                       // horizontal, m/s
+    float heading_deg = 0.0f;
+    float camera_deg = 0.0f;                  // the walking stick is relative to the camera
+    bool has_camera = false;
+    uint16_t states = 0;                      // what the character was doing (timeline::PedState)
+    uint32_t room_key = 0;                    // 0 = outside
+};
+// Player -> host -> the others, ~30 Hz: the newest frames, oldest first. Each frame travels in several
+// packets, so a lost packet does not lose a key press.
+inline constexpr size_t kMaxControlFrames = 8;
+struct PlayerControlsMsg {
+    PlayerId player_id = 0;
+    std::vector<PlayerControlFrame> frames;
+};
+
 struct VehicleSnapshotMsg {
     EntityNetId vehicle_net_id = 0;
     PlayerId driver_id = 0;
@@ -334,6 +358,9 @@ bool DecodePingProbe(const uint8_t* data, size_t size, PingProbeMsg& out);
 
 std::vector<uint8_t> EncodePlayerSnapshot(const PlayerSnapshotMsg& msg);
 bool DecodePlayerSnapshot(const uint8_t* data, size_t size, PlayerSnapshotMsg& out);
+
+std::vector<uint8_t> EncodePlayerControls(const PlayerControlsMsg& msg);
+bool DecodePlayerControls(const uint8_t* data, size_t size, PlayerControlsMsg& out);
 
 std::vector<uint8_t> EncodeVehicleSnapshot(const VehicleSnapshotMsg& msg);
 bool DecodeVehicleSnapshot(const uint8_t* data, size_t size, VehicleSnapshotMsg& out);

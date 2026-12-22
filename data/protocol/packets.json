@@ -21,6 +21,8 @@
     { "id": 18, "name": "PlayerDamageEvent", "channel": 2, "direction": "bidirectional" },
     { "id": 19, "name": "PlayerReviveEvent", "channel": 0, "direction": "bidirectional" },
     { "id": 20, "name": "PlayerSkinChange", "channel": 0, "direction": "bidirectional" },
+    { "id": 21, "name": "PlayerSpawnPoint", "channel": 0, "direction": "host_to_client" },
+    { "id": 22, "name": "PlayerControls", "channel": 1, "direction": "bidirectional" },
     { "id": 32, "name": "VehicleSnapshot", "channel": 1, "direction": "bidirectional" },
     { "id": 33, "name": "VehicleOccupancyEvent", "channel": 0, "direction": "bidirectional" },
     { "id": 34, "name": "VehicleStateEvent", "channel": 2, "direction": "bidirectional" },

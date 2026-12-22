@@ -50,7 +50,7 @@ public:
     Result Step(const ControlFrame& frame, const Self& self, uint32_t now_ms) {
         using namespace timeline;
         constexpr uint32_t kVehicle = InCar | GettingIn;
-        constexpr uint32_t kBusy = InAir | Climbing | Ragdoll | GettingUp | Swimming | Injured | Dead;
+        constexpr uint32_t kBusy = InAir | Climbing | Ragdoll | GettingUp | Injured | Dead;
         const PathSample& leader = frame.path;
         Result out;
         out.pad = frame.pad;
@@ -61,9 +61,12 @@ public:
         if ((self.states & InCar) != 0) return Free(out);
         if (((leader.states | self.states) & kVehicle) != 0) {
             // The leader's keys drive a car, and walking cancels getting into one.
+            // ENTER to get out would send this one, on foot, to the nearest car.
             SetStick(out.pad, 0.0f, 0.0f);
+            if ((leader.states & InCar) != 0) out.pad[kEnter] = out.pad[kJump] = out.pad[kSprint] = 0;
             return Free(out);
         }
+        if (Hanging(leader, self, ex, ey, now_ms, out)) return out;
         if (!leader.has_camera || !self.has_camera) return Free(out);
 
         // The leader's stick as a direction in the world.
@@ -94,7 +97,7 @@ public:
                 const float ahead = -(ex * vx + ey * vy) / std::max(0.01f, std::hypot(vx, vy));
                 vx += ex * pull;
                 vy += ey * pull;
-                if (out.gap > 0.5f && (leader.states & Ducking) == 0) {
+                if (out.gap > 0.5f && ((leader.states | self.states) & (Ducking | Swimming)) == 0) {
                     if (!standing && ahead > 1.0f) out.pad[kSprint] = 0;
                     else if (std::hypot(vx, vy) > 3.2f) out.pad[kSprint] = 255;
                 }
@@ -112,6 +115,13 @@ public:
         const bool landing_free = Flat(leader.position, self.leader_now) > kPersonalSpace;
         const bool far_away = out.gap > kFar || std::fabs(leader.position.z - self.position.z) > kFarHeight;
         const bool stuck = out.gap > 1.0f && wanted > 1.0f && self.speed < 0.5f;
+        // Lost for good (it was moved, or the copy went another way in a fight): no action is worth keeping.
+        const bool lost = out.gap > kLost && (leader.states & (InAir | Ragdoll)) == 0;
+        if (landing_free && Lasted(lost, lost_since_ms_, now_ms, 1500)) {
+            out.place = Place::Far;
+            lost_since_ms_ = 0;
+            return Free(out);
+        }
         if (busy || !landing_free) return Free(out);
         if (Lasted(far_away, far_since_ms_, now_ms, 700)) out.place = Place::Far;
         else if (Lasted(stuck, stuck_since_ms_, now_ms, 1000)) out.place = Place::Stuck;
@@ -120,12 +130,13 @@ public:
     }
 
 private:
-    static constexpr size_t kSprint = 1, kLeft = 12, kRight = 13, kUp = 14, kDown = 15;
+    static constexpr size_t kSprint = 1, kJump = 2, kEnter = 3, kLeft = 12, kRight = 13, kUp = 14, kDown = 15;
     static constexpr float kPullPerSecond = 1.5f;
     static constexpr float kMaxPull = 3.0f;
     static constexpr float kPersonalSpace = 1.0f;
     static constexpr float kFar = 6.0f;
     static constexpr float kFarHeight = 2.5f;
+    static constexpr float kLost = 12.0f;
 
     static float Radians(float degrees) { return degrees * std::numbers::pi_v<float> / 180.0f; }
     static float Flat(const common::Vec3& a, const common::Vec3& b) { return std::hypot(a.x - b.x, a.y - b.y); }
@@ -143,6 +154,32 @@ private:
         else if (since == 0) since = std::max<uint32_t>(1, now);
         return condition && now - since >= ms;
     }
+    // Left hanging on a ledge the leader is done with (rev. 58 test: it hung there for 3 s). Pull it up; if that does
+    // not help, or the leader is down below, place it.
+    bool Hanging(const PathSample& leader, const Self& self, float ex, float ey, uint32_t now, Result& out) {
+        using namespace timeline;
+        const bool hanging = (self.states & Climbing) != 0 && (leader.states & (Climbing | InAir)) == 0;
+        if (!hanging) {
+            hanging_since_ms_ = 0;
+            return false;
+        }
+        if (hanging_since_ms_ == 0) hanging_since_ms_ = std::max<uint32_t>(1, now);
+        const uint32_t hung = now - hanging_since_ms_;
+        if (hung < 500) return false;
+        const bool below = leader.position.z < self.position.z - 1.5f;
+        if (hung >= (below ? 1000u : 2500u) && Flat(leader.position, self.leader_now) > kPersonalSpace) {
+            out.place = Place::Stuck;
+            hanging_since_ms_ = 0;
+            return true;
+        }
+        if (below) return false;
+        if (self.has_camera && out.gap > 0.3f) {
+            const float relative = std::atan2(-ex, ey) - Radians(self.camera_deg);
+            SetStick(out.pad, -std::sin(relative), std::cos(relative));
+        }
+        out.pad[kJump] = (hung / 150) % 2 == 0 ? 255 : 0;
+        return true;
+    }
     Result Free(const Result& result) {
         far_since_ms_ = stuck_since_ms_ = 0;
         return result;
@@ -150,6 +187,8 @@ private:
 
     uint32_t far_since_ms_ = 0;
     uint32_t stuck_since_ms_ = 0;
+    uint32_t lost_since_ms_ = 0;
+    uint32_t hanging_since_ms_ = 0;
     bool closing_ = false; // walking up to a leader who stopped
 };
 

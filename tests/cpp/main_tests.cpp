@@ -1,4 +1,7 @@
 #include "game/skin_voices.hpp"
+#include "features/player_sync/control_history.hpp"
+#include "game/control_codec.hpp"
+#include "game/control_playback.hpp"
 #include "game/path_follower.hpp"
 #include "game/player_pad.hpp"
 #include "game/timeline_record.hpp"
@@ -104,6 +107,18 @@ public:
         update_count_.fetch_add(1);
     }
 
+    bool ReadLocalControls(ivcoop::common::protocol::PlayerControlFrame& out) override {
+        if (local_controls) out = *local_controls;
+        return local_controls.has_value();
+    }
+    void ApplyRemoteControls(ivcoop::common::PlayerId id, const std::vector<ivcoop::common::protocol::PlayerControlFrame>& frames,
+                             uint64_t) override {
+        remote_controls[id] = frames;
+        ++controls_packets[id];
+    }
+    std::optional<ivcoop::common::protocol::PlayerControlFrame> local_controls;
+    std::map<ivcoop::common::PlayerId, std::vector<ivcoop::common::protocol::PlayerControlFrame>> remote_controls;
+    std::map<ivcoop::common::PlayerId, int> controls_packets;
     void DespawnRemotePed(ivcoop::common::PlayerId id) override {
         despawn_count_.fetch_add(1);
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2110,7 +2125,6 @@ void TestTimeline() {
 }
 
 void TestPadStream() {
-    using ivcoop::game::DelayedPadStream;
     using ivcoop::game::PadFrame;
     namespace sig = ivcoop::game::signatures;
     // Read/write through the CPad layout.
@@ -2125,26 +2139,264 @@ void TestPadStream() {
     CHECK(read == now);
     CHECK(sig::kPadControlsOffset + sig::kPadControlCount * sig::kPadControlStride < sig::kPadExpectedSize);
 
-    // Played back after the delay, one frame per game frame, nothing before.
-    DelayedPadStream stream(1000);
-    PadFrame tap{};
-    tap[59] = 255; // one-frame punch
-    PadFrame idle{};
-    stream.Push(0, idle);
-    stream.Push(4, tap);
-    stream.Push(8, idle);
-    CHECK(!stream.Next(999).has_value());
-    auto first = stream.Next(1000);
-    CHECK(first && (*first)[59] == 0);
-    auto second = stream.Next(1004);
-    CHECK(second && (*second)[59] == 255); // the tap is not skipped
-    auto third = stream.Next(1008);
-    CHECK(third && (*third)[59] == 0);
-    CHECK(!stream.Next(1012).has_value());
-    // A backlog (a long frame) catches up to the newest few frames.
-    for (uint32_t t = 0; t < 100; ++t) stream.Push(2000 + t, idle);
-    CHECK(stream.Next(5000).has_value());
-    CHECK(stream.Size() <= 3);
+    // Packed for the network and back: only what moves, fights or drives.
+    using namespace ivcoop::game;
+    using namespace ivcoop::game::control_codec;
+    using ivcoop::common::protocol::PlayerControlFrame;
+    const PadFrame rest = NeutralPad();
+    CHECK(rest[Index("MOVE_UP")] == 128 && rest[Index("SPRINT")] == 0 && rest[Index("VEH_ACCELERATE")] == 0);
+    PadFrame busy = rest;
+    busy[Index("SPRINT")] = busy[Index("JUMP")] = busy[Index("ENTER")] = busy[Index("ATTACK")] = 255;
+    busy[Index("MOVE_UP")] = 255;
+    busy[Index("VEH_ACCELERATE")] = 200;
+    busy[Index("VEH_HANDBRAKE")] = 255;
+    busy[Index("VEH_HORN")] = busy[Index("PHONE_TAKE_OUT")] = busy[Index("VEH_NEXT_RADIO")] = 255;
+    PlayerControlFrame packed;
+    PackControls(busy, packed);
+    const PadFrame back = UnpackControls(packed.buttons, packed.axes);
+    CHECK(back[Index("JUMP")] == 255 && back[Index("MOVE_UP")] == 255 && back[Index("VEH_ACCELERATE")] == 200);
+    CHECK(back[Index("VEH_HORN")] == 0 && back[Index("PHONE_TAKE_OUT")] == 0 && back[Index("VEH_NEXT_RADIO")] == 0);
+    CHECK(PartnerPad(back, PartnerRole::Idle) == rest);
+    const auto foot = PartnerPad(back, PartnerRole::OnFoot);
+    CHECK(foot[Index("SPRINT")] == 255 && foot[Index("JUMP")] == 255 && foot[Index("ATTACK")] == 255 && foot[Index("MOVE_UP")] == 255);
+    CHECK(foot[Index("ENTER")] == 0 && foot[Index("VEH_ACCELERATE")] == 0 && foot[Index("VEH_HANDBRAKE")] == 0); // seats are events
+    CHECK(PartnerPad(back, PartnerRole::OnFootWithGun)[Index("ATTACK")] == 0); // shots have their own sync
+    const auto driver = PartnerPad(back, PartnerRole::Driver);
+    CHECK(driver[Index("VEH_ACCELERATE")] == 200 && driver[Index("VEH_HANDBRAKE")] == 255);
+    CHECK(driver[Index("JUMP")] == 0 && driver[Index("MOVE_UP")] == 128 && driver[Index("ATTACK")] == 0);
+}
+
+void TestControlsInSession();
+
+void TestControlsOnTheWire() {
+    using namespace ivcoop::common;
+    using namespace ivcoop::common::protocol;
+    using ivcoop::features::player_sync::ControlHistory;
+    PacketHeader hdr{};
+    const uint8_t* payload = nullptr;
+    size_t size = 0;
+    PlayerControlsMsg sent{2, {}}, got;
+    for (uint32_t i = 0; i < 12; ++i) {
+        PlayerControlFrame f;
+        f.time_ms = 0xFFFFFFF0u + i * 16; // the 32-bit clock wraps
+        f.buttons = 1u << i;
+        f.axes = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+        f.position = {100.5f, -20.25f, 7.0f + static_cast<float>(i)};
+        f.speed = 7.41f;
+        f.heading_deg = -90.0f; // = 270
+        f.camera_deg = 359.999f; // rounds to 0
+        f.has_camera = true;
+        f.states = 0xC008;
+        f.room_key = 0xDEADBEEF;
+        sent.frames.push_back(f);
+    }
+    auto bytes = EncodePlayerControls(sent);
+    CHECK(bytes.size() < 500);
+    CHECK(UnframePacket(bytes, hdr, payload, size) && hdr.type == PacketType::PlayerControls);
+    CHECK(DecodePlayerControls(payload, size, got) && got.player_id == 2 && got.frames.size() == kMaxControlFrames);
+    CHECK(got.frames.back().buttons == 1u << 11 && got.frames.front().buttons == 1u << 4); // the newest ones
+    const auto& last = got.frames.back();
+    CHECK(last.time_ms == sent.frames.back().time_ms && last.axes == sent.frames.back().axes && last.position.z == 18.0f);
+    CHECK(Near(last.speed, 7.41f, 0.006f) && Near(last.heading_deg, 270.0f, 0.01f) && last.camera_deg == 0.0f);
+    CHECK(last.has_camera && last.states == 0xC008 && last.room_key == 0xDEADBEEF);
+    CHECK(!DecodePlayerControls(payload, size - 1, got));
+    const auto empty = EncodePlayerControls({1, {}});
+    CHECK(UnframePacket(empty, hdr, payload, size) && !DecodePlayerControls(payload, size, got));
+    sent.player_id = kMaxPlayers;
+    bytes = EncodePlayerControls(sent);
+    CHECK(UnframePacket(bytes, hdr, payload, size) && !DecodePlayerControls(payload, size, got));
+    sent = {1, {PlayerControlFrame{}}};
+    sent.frames[0].position.x = std::numeric_limits<float>::infinity();
+    bytes = EncodePlayerControls(sent);
+    CHECK(UnframePacket(bytes, hdr, payload, size) && !DecodePlayerControls(payload, size, got));
+
+    // The sender's history: steady steps at any frame rate, and a one-frame tap always travels.
+    for (const uint32_t frame_ms : {4u, 7u, 16u, 33u}) {
+        ControlHistory history;
+        std::set<uint32_t> tapped;
+        int packets = 0;
+        for (uint32_t t = 1000; t < 3000; t += frame_ms) {
+            PlayerControlFrame f;
+            f.time_ms = t;
+            f.buttons = (t - 1000) / frame_ms % 40 == 21 ? 2u : 0u; // one game frame in 40
+            history.Add(f);
+            if (!history.Due(t)) continue;
+            ++packets;
+            const auto msg = history.Build(1);
+            for (size_t i = 1; i < msg.frames.size(); ++i) CHECK(msg.frames[i].time_ms - msg.frames[i - 1].time_ms >= 16);
+            for (const auto& frame : msg.frames) {
+                if (frame.buttons) tapped.insert(frame.time_ms);
+            }
+        }
+        const auto taps = static_cast<size_t>((2000 / frame_ms + 18) / 40);
+        CHECK(tapped.size() + 1 >= taps && tapped.size() <= taps + 1 && !tapped.empty());
+        CHECK(packets >= 55 && packets <= 62); // ~30 a second
+    }
+}
+
+// Playback: the sender's cadence whatever the frame rates, late and lost packets, taps, a pause.
+void TestControlPlayback() {
+    using namespace ivcoop::game;
+    using ivcoop::common::protocol::PlayerControlFrame;
+    using ivcoop::features::player_sync::ControlHistory;
+    constexpr uint32_t kTap = 1u << 3; // ATTACK
+    for (const uint32_t play_ms : {4u, 16u, 33u}) {
+        ControlHistory history;
+        ControlPlayback playback(120);
+        struct InFlight { uint32_t at; std::vector<PlayerControlFrame> frames; };
+        std::vector<InFlight> network;
+        uint32_t random = 7;
+        const auto roll = [&] { return (random = random * 1103515245u + 12345u) >> 16; };
+        const uint32_t clocks_apart = 0xFFFF0000u; // the sender's clock wraps halfway
+        int taps_sent = 0, taps_seen = 0;
+        bool was_down = false;
+        float worst = 0.0f;
+        for (uint32_t t = 1; t < 20000; ++t) {
+            if (t % 7 == 0) {
+                PlayerControlFrame f;
+                f.time_ms = t + clocks_apart;
+                f.buttons = t / 7 % 50 == 25 ? kTap : 0u;
+                if (f.buttons && t < 19000) ++taps_sent;
+                f.position = {static_cast<float>(t) * 0.005f, 0, 0}; // 5 m/s
+                f.speed = 5.0f;
+                history.Add(f);
+                if (history.Due(t) && roll() % 10 != 0) network.push_back({t + 30 + roll() % 60, history.Build(1).frames}); // 10% lost
+            }
+            std::erase_if(network, [&](const auto& packet) {
+                if (packet.at > t) return false;
+                playback.Push(packet.frames, t);
+                return true;
+            });
+            if (t % play_ms != 0) continue;
+            const auto frame = playback.Step(t, {}, 0);
+            if (!frame) continue;
+            const bool down = frame->pad[control_codec::Index("ATTACK")] == 255;
+            if (down && !was_down && frame->path.position.x < 19020.0f * 0.005f) ++taps_seen;
+            was_down = down;
+            if (t > 4000) {
+                CHECK(!playback.Stale());
+                const float behind_ms = static_cast<float>(t) - frame->path.position.x / 0.005f;
+                worst = std::max(worst, std::fabs(behind_ms - 155.0f)); // ~30 ms of travel + 120
+            }
+        }
+        CHECK(taps_seen >= taps_sent && taps_seen <= taps_sent + 1);
+        CHECK(worst < 60.0f);
+        // Nothing arrives any more: it stops instead of running on.
+        std::optional<ControlFrame> after;
+        for (uint32_t t = 20000; t < 21000; t += play_ms) after = playback.Step(t, {}, 0);
+        CHECK(playback.Stale() && after && after->pad == NeutralPad() && after->path.speed == 0.0f);
+        // The partner loaded another game: its clock starts again.
+        PlayerControlFrame fresh;
+        fresh.time_ms = 50;
+        fresh.position = {9, 9, 9};
+        playback.Push({fresh}, 21000);
+        const auto again = playback.Step(21200, {}, 0);
+        CHECK(again && again->path.position.x == 9.0f && !playback.Stale());
+    }
+}
+
+// Rev. 58 test: the copy, 2.7 m behind, spent the jump before reaching the wall and hung there. Both run at a wall
+// as fast as they can; a jump within reach climbs it, any other is a hop.
+void TestLateClimb() {
+    using namespace ivcoop::game;
+    namespace timeline = ivcoop::game::timeline;
+    using ivcoop::common::Vec3;
+    using ivcoop::common::protocol::PlayerControlFrame;
+    struct Body {
+        Vec3 at{};
+        float speed = 0.0f;
+        float busy = 0.0f;
+        uint32_t states = 0;
+        int climbs = 0, hops = 0;
+        void Step(const PadFrame& pad, bool jumped, float dt) {
+            constexpr float wall = 25.0f;
+            if (busy > 0.0f) {
+                busy -= dt;
+                if (states == timeline::InAir && at.y < wall - 0.4f) at.y += speed * dt;
+                if (busy > 0.0f) return;
+                if (states == timeline::Climbing) at.y = wall + 0.5f;
+                states = 0;
+            }
+            const float up = (static_cast<float>(pad[14]) - pad[15]) / 127.0f;
+            const float wanted = std::fabs(up) < 0.1f ? 0.0f : (pad[1] > 127 ? 7.4f : 1.9f) * (up > 0 ? 1.0f : -1.0f);
+            speed += std::clamp(wanted - speed, -20.0f * dt, 20.0f * dt);
+            const bool before = at.y < wall;
+            at.y += speed * dt;
+            if (before && at.y > wall - 0.4f) { at.y = wall - 0.4f; speed = 0.0f; }
+            if (!jumped) return;
+            const bool reach = before && wall - at.y < 1.0f;
+            states = reach ? timeline::Climbing : timeline::InAir;
+            busy = reach ? 1.4f : 0.7f;
+            ++(reach ? climbs : hops);
+        }
+    };
+    for (const int fps : {30, 60, 144}) {
+        Body leader, copy;
+        copy.at = {0.0f, -2.7f, 0.0f};
+        ControlPlayback playback(120);
+        PathFollower follower;
+        const float dt = 1.0f / static_cast<float>(fps);
+        bool leader_down = false, copy_down = false;
+        int placed = 0;
+        uint32_t longest_wait = 0;
+        for (int i = 0; i < fps * 14; ++i) {
+            const auto now = static_cast<uint32_t>(1000 + i * 1000 / fps);
+            const float t = static_cast<float>(i) * dt;
+            PadFrame pad = NeutralPad();
+            const bool running = t < 8.0f;
+            pad[14] = running ? 255 : 128;
+            pad[1] = running ? 255 : 0;
+            const bool jump = leader.climbs == 0 && leader.at.y > 24.2f && leader.busy <= 0.0f;
+            pad[2] = jump ? 255 : 0;
+            PlayerControlFrame frame;
+            PackControls(pad, frame);
+            frame.time_ms = now;
+            frame.position = leader.at;
+            frame.speed = std::fabs(leader.speed);
+            frame.states = static_cast<uint16_t>(leader.states);
+            frame.has_camera = true;
+            leader.Step(pad, jump && !leader_down, dt);
+            leader_down = jump;
+            playback.Push({frame}, now);
+            const auto due = playback.Step(now, copy.at, copy.states);
+            if (!due) continue;
+            longest_wait = std::max(longest_wait, playback.ExtraDelayMs());
+            PathFollower::Self self;
+            self.position = copy.at;
+            self.speed = std::fabs(copy.speed);
+            self.states = copy.states;
+            self.has_camera = true;
+            self.leader_now = {1e6f, 1e6f, 0.0f};
+            const auto step = follower.Step(*due, self, now);
+            if (step.place != PathFollower::Place::No) ++placed;
+            const bool down = step.pad[2] > 127;
+            copy.Step(step.pad, down && !copy_down, dt);
+            copy_down = down;
+        }
+        CHECK(leader.climbs == 1);
+        CHECK(copy.climbs == 1 && copy.hops == 0); // one jump, at the wall
+        CHECK(placed == 0);
+        CHECK(longest_wait > 100 && longest_wait < ControlPlayback::kMaxHoldMs);
+        CHECK(playback.ExtraDelayMs() == 0); // caught up
+        CHECK(std::fabs(copy.at.y - leader.at.y) < 0.8f);
+    }
+    // It never waits for ever: after the limit the jump is played wherever the copy is.
+    ControlPlayback playback(0);
+    PlayerControlFrame frame;
+    PackControls(NeutralPad(), frame);
+    frame.time_ms = 1000;
+    playback.Push({frame}, 1000);
+    CHECK(playback.Step(1000, {}, 0).has_value());
+    frame.time_ms = 1016;
+    frame.buttons = control_codec::kJump;
+    frame.position = {0.0f, 3.0f, 0.0f};
+    frame.has_camera = true;
+    playback.Push({frame}, 1016);
+    const auto waiting = playback.Step(1016, {}, 0);
+    CHECK(waiting && playback.Holding() && waiting->pad[2] == 0 && waiting->path.position.y == 3.0f);
+    frame.time_ms = 1016 + ControlPlayback::kMaxHoldMs; // still pressed; more frames keep coming
+    playback.Push({frame}, frame.time_ms);
+    CHECK(playback.Step(1016 + ControlPlayback::kMaxHoldMs, {}, 0)->pad[2] == 255 && !playback.Holding());
 }
 
 // A leader walks a path; a follower that starts off it is moved only by its pad, as the game would move it.
@@ -2175,7 +2427,7 @@ void TestPathFollower() {
     for (const int fps : {30, 60, 144}) {
         Body leader, follower;
         follower.at = {2.0f, 0.0f, 0.0f}; // two metres to the side, as the test player is created
-        DelayedStream<ControlFrame> stream(1000);
+        ControlPlayback playback(1000);
         PathFollower steer;
         const float dt = 1.0f / static_cast<float>(fps);
         std::vector<Vec3> trail;
@@ -2188,14 +2440,15 @@ void TestPathFollower() {
             const auto pad = t > 11.0f ? keys(0, 0, false) : t > 7.0f ? keys(1, 0, false) : keys(0, 1, true);
             leader.Walk(pad, camera, dt);
             trail.push_back(leader.at);
-            ControlFrame frame;
-            frame.pad = pad;
-            frame.path.position = leader.at;
-            frame.path.speed = leader.speed;
-            frame.path.camera_deg = camera;
-            frame.path.has_camera = true;
-            stream.Push(now, frame);
-            const auto due = stream.Next(now);
+            ivcoop::common::protocol::PlayerControlFrame frame;
+            PackControls(pad, frame);
+            frame.time_ms = now;
+            frame.position = leader.at;
+            frame.speed = leader.speed;
+            frame.camera_deg = camera;
+            frame.has_camera = true;
+            playback.Push({frame}, now);
+            const auto due = playback.Step(now, follower.at, 0);
             if (!due) continue;
             PathFollower::Self self;
             self.position = follower.at;
@@ -2249,13 +2502,44 @@ void TestPathFollower() {
     self.leader_now = {0, 60, 0};
     for (const uint32_t state : {timeline::Climbing, timeline::Ragdoll, timeline::GettingIn, timeline::InCar, timeline::Melee}) {
         self.states = state;
-        CHECK(runs(3000) == 0); // never interrupts an action
+        CHECK(runs(1400) == 0); // never interrupts an action
     }
+    frame.path.states = timeline::InAir; // the leader fell 30 m away: wait for it to land
+    CHECK(runs(3000) == 0);
+    frame.path.states = 0;
+    self.states = timeline::Melee;
+    CHECK(runs(1600) == 1); // 30 m away for good: no fight is worth that
+    // Left hanging on a ledge the leader is done with: pulls itself up (jump pressed and released), then is placed.
+    self.states = timeline::Climbing;
+    frame.path.position = {0, 2, 1};
+    self.leader_now = {0, 60, 0};
+    frame.pad[2] = 0;
+    {
+        PathFollower steer;
+        int presses = 0, placed_at = 0;
+        bool down = false;
+        for (uint32_t now = 1; now < 2700; now += 16) {
+            const auto step = steer.Step(frame, self, now);
+            if (step.pad[2] == 255 && !down) ++presses;
+            down = step.pad[2] == 255;
+            if (now < 480) CHECK(!down);
+            if (step.place != PathFollower::Place::No && placed_at == 0) placed_at = static_cast<int>(now);
+        }
+        CHECK(presses >= 4 && placed_at > 2400 && placed_at < 2700);
+    }
+    frame.path.position = {0, 30, 0};
+    frame.pad[2] = 255;
     self.states = timeline::GettingIn;
     CHECK(PathFollower().Step(frame, self, 1).pad[14] == 128); // walking would cancel it
     self.states = 0;
     frame.path.states = timeline::InCar;
     CHECK(PathFollower().Step(frame, self, 1).pad[14] == 128); // the leader is driving
+    frame.pad[3] = 255; // and gets out: this one must not run to another car
+    CHECK(PathFollower().Step(frame, self, 1).pad[3] == 0);
+    self.states = timeline::InCar;
+    CHECK(PathFollower().Step(frame, self, 1).pad[3] == 255); // both ride: gets out too
+    self.states = 0;
+    frame.pad[3] = 0;
     CHECK(runs(3000) == 0);
     // While climbing, the push keeps its direction in the world whatever the camera does.
     frame.path.states = timeline::Climbing;
@@ -2337,6 +2621,7 @@ void TestPlayerSignaturesAgainstExe() {
         CHECK(resolved->setup_intelligence == rebased(0x9F19C0));
         CHECK(resolved->place_player == rebased(0x93E380));
         CHECK(resolved->create_group == rebased(0xA2D490));
+        CHECK(resolved->get_ped_pad == rebased(0xA2B350) && resolved->get_ped_pad_flags == 0x218);
         CHECK(resolved->assign_task == rebased(0xB81480));
         CHECK(resolved->task_source_offset == 0xA80);
         CHECK(resolved->default_task_slot == 0x1C);
@@ -2935,6 +3220,50 @@ void TestSkinVoices() {
     }
 }
 
+// Each player's controls reach every other one, the guests' through the host, and never come back.
+void TestControlsInSession() {
+    using namespace ivcoop::common;
+    using ivcoop::client::CoopRuntime;
+    using ivcoop::features::session::ConnectionState;
+    std::array<std::shared_ptr<FakeGameBridge>, 3> bridges;
+    std::array<CoopRuntime, 3> players;
+    for (size_t i = 0; i < players.size(); ++i) {
+        bridges[i] = std::make_shared<FakeGameBridge>(Episode::IV);
+        bridges[i]->SetLocalSnapshot({});
+        protocol::PlayerControlFrame controls;
+        controls.buttons = 1u << i;
+        controls.position = {static_cast<float>(i), 0, 0};
+        bridges[i]->local_controls = controls;
+        players[i].Initialize(bridges[i]);
+    }
+    CHECK(players[0].HostSession("Host", {127, 0, 0, 1}, 0, 3059u));
+    CHECK(players[1].JoinByInviteCode(players[0].Session().InviteCode(), "One"));
+    CHECK(players[2].JoinByInviteCode(players[0].Session().InviteCode(), "Two"));
+    const auto all_heard = [&] {
+        for (size_t me = 0; me < players.size(); ++me) {
+            if (players[me].Session().State() != (me == 0 ? ConnectionState::Hosting : ConnectionState::Connected)) return false;
+            for (size_t other = 0; other < players.size(); ++other) {
+                if (other != me && bridges[me]->controls_packets[players[other].Session().LocalPlayerId()] < 5) return false;
+            }
+        }
+        return true;
+    };
+    for (int i = 0; i < 500 && !all_heard(); ++i) {
+        for (auto& player : players) player.TickMainThread();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(all_heard());
+    for (size_t me = 0; me < players.size(); ++me) {
+        CHECK(bridges[me]->controls_packets[players[me].Session().LocalPlayerId()] == 0);
+        for (size_t other = 0; other < players.size(); ++other) {
+            if (other == me) continue;
+            const auto& frames = bridges[me]->remote_controls[players[other].Session().LocalPlayerId()];
+            CHECK(!frames.empty() && frames.back().buttons == 1u << other && frames.back().position.x == static_cast<float>(other));
+        }
+    }
+    for (auto& player : players) player.Disconnect();
+}
+
 void TestSkins() {
     using namespace ivcoop::common;
     using namespace ivcoop::common::protocol;
@@ -3170,6 +3499,10 @@ int main(int argc, char** argv) {
     TestReplicaStuck();
     TestFaultInfo();
     TestPadStream();
+    TestControlsOnTheWire();
+    TestControlPlayback();
+    TestLateClimb();
+    TestControlsInSession();
     TestPathFollower();
     TestTimeline();
 #ifdef _WIN32
