@@ -814,7 +814,6 @@ constexpr int kTestPlayerSlot = 1;
 constexpr uint32_t kTestPlayerLifetimeMs = 120000;
 constexpr uint32_t kTestPlayerRemoveDelayMs = 500;
 constexpr uint32_t kRoomCheckMs = 100;
-constexpr uint32_t kRoomMissingMs = 300; // the game itself updates rooms as characters cross doors
 // The game keeps the ground solid only around the local player: at ~268 m the test player fell through it.
 constexpr float kTestPlayerMaxDistance = 150.0f;
 } // namespace
@@ -893,7 +892,9 @@ RageGameBridge::RoomInfo RageGameBridge::ReadRoom(int32_t ped) const {
     return out;
 }
 
-void RageGameBridge::FixTestPlayerRoom(uint32_t now) {
+// Only logs. The game moves him between rooms itself. Never force a room from the interior at his position: that is
+// the building's bounding box, pavement included (rev. 57 marked him indoors while he stood in the street).
+void RageGameBridge::LogTestPlayerRoom(uint32_t now) {
     if (now < test_player_.next_room_check_ms) return;
     test_player_.next_room_check_ms = now + kRoomCheckMs;
     const auto his = ReadRoom(test_player_.handle);
@@ -906,15 +907,6 @@ void RageGameBridge::FixTestPlayerRoom(uint32_t now) {
                       his.room_key, his.interior, his.interior_at, mine.room_key, mine.interior);
         common::logging::LogInfo(text);
     }
-    if (his.room_key || !mine.room_key || !his.interior_at || his.interior_at != mine.interior_at) {
-        test_player_.no_room_since_ms = 0;
-        return;
-    }
-    if (!test_player_.no_room_since_ms) test_player_.no_room_since_ms = std::max<uint32_t>(1, now);
-    if (now - test_player_.no_room_since_ms < kRoomMissingMs) return;
-    test_player_.no_room_since_ms = 0;
-    Invoke<void>(native::SET_ROOM_FOR_CHAR_BY_KEY, test_player_.handle, mine.room_key);
-    common::logging::LogWarn("Test player: he was in my interior without a room (not drawn); put in my room.");
 }
 
 void RageGameBridge::TickTestPlayer(uint32_t now) {
@@ -930,7 +922,7 @@ void RageGameBridge::TickTestPlayer(uint32_t now) {
         std::hypot(here.x - there.x, here.y - there.y) > kTestPlayerMaxDistance) {
         return EndTestPlayer("too far from you: the ground is not loaded there");
     }
-    if (local_ped_) FixTestPlayerRoom(now);
+    if (local_ped_) LogTestPlayerRoom(now);
     PadFrame local{};
     if (player_peds::ReadLocalPad(local)) test_player_.controls.Push(now, local);
     if (const auto due = test_player_.controls.Next(now)) {

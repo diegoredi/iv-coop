@@ -221,7 +221,6 @@ private:
         uint32_t until_ms = 0;
         uint32_t next_report_ms = 0;
         uint32_t next_room_check_ms = 0;
-        uint32_t no_room_since_ms = 0; // inside my interior without a room since then (0 = fine)
         RoomInfo room;                 // as last logged
         int32_t leaving = 0;    // the hidden ped until it is deleted
         uint32_t remove_ms = 0; // != 0: ended and hidden, waiting to be deleted
@@ -232,7 +231,7 @@ private:
     void EndTestPlayer(const char* why);
     void DeleteTestPlayer();
     RoomInfo ReadRoom(int32_t ped) const;
-    void FixTestPlayerRoom(uint32_t now);
+    void LogTestPlayerRoom(uint32_t now);
 
     // Second-by-second timeline: what was seen in every frame of the current second.
     struct PedSecond {

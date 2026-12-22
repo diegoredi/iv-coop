@@ -16,6 +16,15 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — teste da rev. 57 no apartamento lido: DENTRO funciona; a correção de cômodo da rev. 57 tinha um defeito e foi retirada (NÃO publicado, NÃO testado no jogo)**
+- **Teste (09:44–09:45):** criado dentro do apartamento, ficou no cômodo certo, visível, e o próprio jogo trocou o cômodo dele ao mudar de sala. Não saiu com o usuário: ficou preso no apartamento, porque o caminho dele é deslocado. Criado dentro de um segundo prédio (interior 76547, 09:45:03), também funcionou.
+- **Defeito da rev. 57:** às 09:44:57 ele estava na calçada e foi marcado como dentro do prédio. `GET_INTERIOR_AT_COORDS` cobre a caixa inteira do prédio, com a calçada. A marcação periódica foi removida; ficou só a cópia do cômodo na criação (se ele nascer do outro lado da parede, ainda pode errar).
+- **Sumiço da rev. 56, explicação mais provável:** ele NÃO entrou. Às 09:08:17 parou em (573.5, 1404.1), na parede ao lado da porta desse mesmo prédio, enquanto o usuário entrava e o atravessava. Não era cômodo, era posição.
+- **Conclusão:** repetir só as teclas não basta; falta correção de posição.
+- **Verificado:** build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
+- **Próximo:** correção de posição do jogador de teste (seguir o caminho do usuário 1 s atrás, sem cortar as animações), que é a base da etapa B pela rede.
+
+### Passo anterior — 1º teste da rev. 57 (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — 1º teste da rev. 57 lido: sem erro, animações OK, os dois andaram JUNTOS no mesmo carro; o interior NÃO foi testado (ninguém entrou)**
 - **Teste (09:26–09:29, sozinho):** o usuário começou dentro do apartamento (interiores 78083/77827), saiu pela porta perto de (596, 1401) e só então criou o jogador de teste, na rua. Nenhum dos dois entrou em prédio depois ("não consegui entrar"). O jogador de teste ficou `visible` o tempo todo e saiu no fim dos 2 minutos.
 - **Novo:** às 09:27:43 ele entrou no carro em que o usuário estava; andaram juntos até 09:28:01 e os dois saíram. Também pulou, escalou e brigou. Nenhum erro no `ivcoop.log`.
@@ -553,6 +562,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — Teste da rev. 57 em interiores lido: dentro funciona; removida a marcação periódica de cômodo (marcava na calçada). Falta correção de posição. Não publicado. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
 - 2026-12-22 — Claude — 1º teste da rev. 57 lido: sem erro; jogador de teste andou junto no carro do usuário; interior ainda não testado. Nenhum código alterado.
 - 2026-12-22 — Claude — **Rev. 57 (`0.1.56-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.56-rev57` (asi `6b9770db…`), Proxmox `beta/v2/` (mesmo) e `beta/` legado (`9a1e5448…`); launcher sem mudança. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. Não testada no jogo.
 - 2026-12-22 — Claude — Jogador de teste some em interiores: passa a receber o cômodo do jogador local; cômodo e visibilidade no log. Não publicado, não testado no jogo. Build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.

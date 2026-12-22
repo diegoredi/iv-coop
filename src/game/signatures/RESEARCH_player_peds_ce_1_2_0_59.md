@@ -108,3 +108,9 @@ the handlers above were found.
 - Room tracker at `ped+0x80` (interior `+0x30`, room index `+0x38`); `GET_KEY_FOR_CHAR_IN_ROOM` (`0xBA7270`) reads it.
 - `SET_ROOM_FOR_CHAR_BY_KEY` (`0xBADD40` -> `0xA0B580`) applies the room at once when `ped+0x219` is set (our test
   player, through `0xA0B4B0`); for other peds it takes another path (`0x9E5520`, not analysed).
+
+### Rev. 57 test result: rooms
+
+- Created indoors, the test player was visible and the game itself moved it between rooms of the same interior.
+- `GET_INTERIOR_AT_COORDS` also returns the interior on the pavement outside (bounding box): do not derive a room from it.
+- It fails to follow through doors because its path is offset, not because of rooms: position correction is needed.
