@@ -16,6 +16,17 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — 1º teste A DOIS da rev. 59 lido (21:22:45–21:25:16, pela Steam, ping ~29 ms): a etapa B FUNCIONA em rede, sem crash; 4 defeitos encontrados, nenhum corrigido ainda**
+- **Funcionou:** nos dois PCs `Partner N is game player S, driven by their own controls`; troca de skin durante a sessão recriou o jogador (slot 2); carro com motorista e carona por ~50 s com réplica a 0,0–0,8 m e 0 teleportes; andar mirando a 0,2–1,2 m.
+- **Defeito 1 — a pé, o boneco se afasta do caminho (o mais visível):** até 8,0 m no PC do host (21:23:00–02) e 5,9 m no do convidado (21:22:56–58). Não é só atraso: às 21:23:00 o convidado andava a ~2 m/s para oeste e a cópia CORREU para o norte. Causa NÃO provada; suspeita: o yaw de `GET_GAME_CAM`/`GET_CAM_ROT` não ser o que o jogo usa para aquele ped (o host estava roubando um carro nesse momento). Falta log: direção desejada, direção real, yaw lido e pad aplicado por parceiro.
+- **Defeito 2 — tiro na cobertura não aparece (provado no código):** em `UpdateRemotePed` o ramo `in_cover` retorna antes da mira e de `ShowRemoteShot`. O convidado atirou da cobertura por mais de 30 s e no host a cópia só ficou abaixada.
+- **Defeito 3 — a cópia do motorista sai do carro e entra de novo quando o jogador local aperta ENTER perto/dentro dele (PC do convidado, 3 de 3: 21:23:09, 21:23:13, 21:24:02).** Mecanismo não identificado.
+- **Defeito 4 — a cópia do host foi atropelada/derrubada no PC do convidado** (ragdoll às 21:22:58, 21:23:02 com pico de 61,5 m/s ao lado da réplica do carro, e 21:24:37 ao sair do carro).
+- **Menores:** vida da cópia fica em 200 (o convidado tinha 173); `IS_VEH_WINDOW_INTACT` falhou às 21:23:02 num carro comum (modelo 0xC703DB5F) e ficou desligada na sessão (só a sincronia dos vidros).
+- **Não testado:** escalada, briga e interior com parceiro real; convidado dirigindo com o host de carona.
+- **Próximo:** corrigir 1–4 (com o log novo no 1) e repetir o teste a dois.
+
+### Passo anterior — teste da rev. 59 só com o clone (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — teste da rev. 59 lido (11:01–11:02, SÓ com o jogador de teste, sem sessão): sem crash; a etapa B em rede continua SEM teste no jogo**
 - **Alt+F4:** nenhum erro no `ivcoop.log`, nenhum relatório novo em `ivcoop_crash.log` (o que existe é da rev. 55) e nenhum evento do Windows às 11:02.
 - **Funcionou:** 63 s de clone sem falha do motor e sem recolocação (0 vezes); correu, brigou (`MELEE FIGHT`), entrou no prédio e subiu a escada, com as salas certas; caiu e levantou.
@@ -606,6 +617,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — 1º teste a dois da rev. 59 lido: jogadores reais nos dois PCs, carro sincronizado, sem crash; defeitos: afastamento a pé (até 8 m), tiro na cobertura invisível, motorista sai do carro com o ENTER do outro, cópia derrubada perto do carro — sem mudança de código.
 - 2026-12-22 — Claude — Teste da rev. 59 lido (só o clone): sem crash, seguiu o caminho sem ser recolocado; escalada do clone e sessão a dois ainda não testadas — sem mudança de código.
 - 2026-12-22 — Claude — **Rev. 59 (`0.1.58-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.58-rev59` (asi `de1674f6…`), `beta/v2/` e `beta/` (asi `0cb8e60d…`) — CTest 3×, exe real, 42 pytest, FSD 0; não testada no jogo.
 - 2026-12-22 — Claude — **Etapa B: parceiro como jogador real movido por comandos da rede**, escalada que espera o muro, `GetPad` interceptada — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
