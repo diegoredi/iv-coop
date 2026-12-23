@@ -16,6 +16,13 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — rev. 64 (`0.1.63-phase3-beta`) PUBLICADA, NÃO testada no jogo**
+- A pedido do usuário. Traz as correções do teste da rev. 63 (passo abaixo). Protocolo 5, launcher 2.1 sem mudança.
+- **Publicado e verificado (assinatura + SHA pelas três URLs públicas):** GitHub `v0.1.63-rev64` (latest; asi `71e1a23e…`, sem IP), Proxmox `beta/v2/` (mesmo asi) e `beta/` (asi `59d04ceb…`, com relay).
+- **Verificado:** builds sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
+- **Próximo:** teste a dois com OS DOIS na rev. 64: disputar o volante do mesmo carro, trocar motorista e carona, correr em linha reta, briga, batida que arremessa, sair do carro logo após atirar, skin no apartamento, Isaac Roth. Perguntar ao usuário se ele foi parar a mais de ~3 m no caso do carro duplicado.
+
+### Passo anterior — correções do teste da rev. 63 (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — correções do teste da rev. 63 (carro duplicado, corrida, briga, pós-acidente, sair do carro). NÃO publicado, NÃO testado no jogo (entra na rev. 64)**
 - **Relato do usuário:** ao assumir o volante, o carro duplicou e ele foi jogado para longe.
 - **Carro duplicado (causa lida nos dois logs e no código):** (1) o pedido do carro pelo convidado vencia em 0,85 s, antes de ele chegar à porta, e o host retomava o carro; (2) o host começou a entrar no mesmo carro e, enquanto sentava, `CollectWorldEntities` descartava o número dele; ao sentar, o carro foi anunciado com número novo (`car 1` em vez de `2147483649`); (3) o convidado criou um segundo carro em cima do seu e a física o empurrou ~3 m (22:42:56). **Nenhum salto grande de posição aparece nos dois logs:** se o usuário foi parar muito mais longe, foi outro evento.
@@ -546,7 +553,7 @@
 - **Endereços reais (IP público, Proxmox, CT103, roteador):** só no arquivo local `.cache/ivcoop-publisher/servers.local.md` (fora do git). Os documentos usam os marcadores `<IP_PUBLICO>`, `<IP_PROXMOX>`, `<IP_CT103>` e `<GATEWAY_LAN>`.
 - **Launcher 2.0 / GitHub Releases (desde a rev. 42):** canal principal no GitHub, espelho em `beta/v2/`, canal antigo em `beta/` para o launcher 1.x. Ver `docs/AUTOUPDATE.md`.
 - **Feed de atualização (launcher):** container **CT103 `ivcoop-updates`** no Proxmox `<IP_PROXMOX>` (SSH com chave), arquivos em `/srv/ivcoop-updates/beta/`. URL pública: `https://<IP_PUBLICO>:18443/ivcoop/beta/latest.json` (CA interna do Caddy). Chave de assinatura: `.cache/ivcoop-publisher/signing/release-private.pem`. Revisões assinadas ficam em `dist/proxmox/beta-revision-N/`. Passo a passo em `docs/AUTOUPDATE.md` e na seção "Publicar uma revisão" abaixo.
-- **Revisão publicada e verificada atualmente:** **63** (`0.1.62-phase3-beta`), **protocolo 5**, launcher **2.1 (revisão 3)**: GitHub `v0.1.62-rev63` (asi `158ae1dd…`, sem relay) + espelho `beta/v2/`, e canal antigo `beta/` (asi `683b16dc…`, com relay), todos verificados.
+- **Revisão publicada e verificada atualmente:** **64** (`0.1.63-phase3-beta`), **protocolo 5**, launcher **2.1 (revisão 3)**: GitHub `v0.1.63-rev64` (asi `71e1a23e…`, sem relay) + espelho `beta/v2/`, e canal antigo `beta/` (asi `59d04ceb…`, com relay), todos verificados.
 - **`src/game/rage_game_bridge.cpp` foi reconstruído na rev. 40** depois de ser zerado (ver "Último passo"): parte das funções foi reescrita e precisa de teste geral no jogo.
 - **Mudanças da rev. 34:** desfazer completo de cheats (armas, carro gerado, clima); cover do parceiro.
 - **Mudanças da rev. 33:** experimento local (tecla = no F9) com parceiros como player peds via `CREATE_PLAYER` (**removido em 2026-12-22**; a tecla `=` agora cria o jogador de teste do protótipo etapa A).
@@ -733,6 +740,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — **Rev. 64 (`0.1.63-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.63-rev64` (asi `71e1a23e…`), `beta/v2/` e `beta/` (asi `59d04ceb…`); não testada no jogo.
 - 2026-12-22 — Claude — Correções do teste da rev. 63: carro duplicado ao assumir o volante, cópia dispara na velocidade certa, posição em briga e depois de acidentes, saída do carro — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — Teste a dois da rev. 63 lido: volante confirmado no jogo; a cópia não dispara na velocidade máxima, não corrige a posição em briga e demora após acidentes; troca de skin em interior não foi testada — só leitura de logs, nenhum código mudado.
 - 2026-12-22 — Claude — **Rev. 63 (`0.1.62-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.62-rev63` (asi `158ae1dd…`), `beta/v2/` e `beta/` (asi `683b16dc…`); não testada no jogo.
