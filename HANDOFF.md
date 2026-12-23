@@ -16,6 +16,18 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — teste A DOIS da rev. 61 lido (22:09:07–22:13:13, Steam, ping ~30 ms): sem crash registrado; causa do volante do carro achada; NADA corrigido ainda**
+- **Confirmado nos números:** carro em movimento a no máximo 0,3 m do real (fora do congelamento abaixo) e inclinando com a ladeira (diferença de orientação média 4–5°, pico 13°); câmera de andar certa (0–1° de erro); nenhuma queda da cópia; a cópia saiu da cobertura quando o parceiro mirou; as skins (inclusive os dois pedestres novos) chegaram ao outro PC; a cópia do motorista saiu do banco 2 vezes (uma em cada PC, quando o jogador local entrou de carona) e foi recolocada.
+- **Defeito 1 — volante todo à esquerda (causa provada no executável e nos logs):** o controle 92 da nossa tabela (`MOVE_KEY_STUNTJUMP`) é, para o jogo, um eixo de direção que repousa em 128 (`0x8EFAA0`: se for diferente de 0x80, vira `255 - valor` e manda na direção). `control_codec.hpp` o envia como BOTÃO: 128 > 127 conta como apertado, chega 255 e o jogo lê esquerda total em todo quadro. `ApplyDriverInputs` puxa de volta e os dois brigam: `steer` ficou entre 0,30 e 1,00 com o carro andando, 0,71 com o motorista sem tocar em nada. **Correção:** tirar esse controle de `kDriving` e ignorar o bit ao desempacotar (sem mudar a ordem dos bits), deixando 128.
+- **Rodas travadas:** com o carro andando, o freio ficou preso em 11 de 5641 quadros. A hipótese do freio NÃO se confirmou; a derrapagem relatada na rev. 59 vem provavelmente do defeito 1 (que já existia lá). Só parado, antes de sair, o carro aparece com freio de mão.
+- **Defeito 2 — a pé, atraso e escada:** mediana 0,2–0,3 m, mas mais de 2 m em 19 dos 228 segundos a pé, pico 6,2 m. Os dois piores (22:09:13 no host, 22:12:16 no convidado) são na mesma escada, perto de (600, 1400): a cópia, atrasada, vai em linha reta para o ponto atual do parceiro, corta a curva, prende na lateral e é recolocada. Leitura da causa pelas posições; não provada. Ideia: seguir o rastro ponto a ponto quando estiver atrasada.
+- **Defeito 3 — escalada:** repetida, mas ~1 s atrasada (22:13:06), com 3 m de diferença por ~3 s.
+- **Congelamentos no host (causa desconhecida):** quadros de 6,3 s (22:10:21) e 10,7 s (22:11:24); o segundo deixou o carro 166 m para trás e fora do lugar por ~5 s. O convidado teve um de 2,0 s às 22:11:29. Pode ser Alt+Tab/pausa: perguntar ao usuário. O log não diz.
+- **Menores:** `IS_VEH_WINDOW_INTACT` falhou nos dois PCs (só vidros); vida da cópia sempre 200.
+- **Não testado:** briga, prédio com o parceiro, Isaac Roth. O log não prova se o tiro da cobertura apareceu na tela.
+- **Próximo:** corrigir 1 e 2 (e o 3 junto do 2) se o usuário pedir, publicar a rev. 62 e repetir o teste.
+
+### Passo anterior — rev. 61 publicada (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — rev. 61 (`0.1.60-phase3-beta`) PUBLICADA, NÃO testada no jogo**
 - A pedido do usuário. Traz as 34 skins novas (passo abaixo) e tudo da rev. 60. Protocolo 5, launcher 2.1 sem mudança.
 - **Publicado e verificado (assinatura + SHA pelas três URLs públicas):** GitHub `v0.1.60-rev61` (latest; asi `d9e772ea…`, sem IP), Proxmox `beta/v2/` (mesmo asi) e `beta/` (asi `9504500c…`, com relay).
@@ -637,6 +649,8 @@
 6. Seguir o roadmap do `MASTER_PROMPT.md` e do `docs/FEATURE_PARITY_MATRIX.md`.
 
 ## Pendências conhecidas
+- **Volante da cópia sempre à esquerda (rev. 59–61):** causa conhecida, correção pendente; ver "Último passo".
+- **Congelamentos de 6–11 s no host (rev. 61):** causa desconhecida.
 - **Etapa B, riscos a observar no teste a dois:** tarefas de mira/cobertura num jogador real (só foram usadas em pedestres); jogador real dirigindo o carro réplica com os próprios comandos; dano dobrado de soco num pedestre do host quando a mensagem chega antes do golpe; salvar o jogo com jogadores extras criados (o launcher copia os saves antes de abrir o jogo).
 - **CT103 em DHCP (resolvido no roteador em 2026-12-21; feeds e relay funcionam pela URL pública):** mudou de endereço e o encaminhamento de portas do roteador ficou apontando para o antigo; feed e relay fora do ar. O endereço antigo já foi pego por outro aparelho, então **não** fixe o CT103 nele: aponte os encaminhamentos para o endereço novo e reserve-o no roteador (ver "Último passo").
 - **Crash do host ao entrar um parceiro (rev. 25):** provavelmente resolvido (a guarda SEH da rev. 26 e a troca da nativa `0x6C321179` na rev. 27). Neste PC, como convidado, as entradas das revs. 29 e 30 seguiram normalmente; falta confirmar pelo log do lado do host.
@@ -660,6 +674,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — Teste a dois da rev. 61 lido: carro na posição e inclinação certas, sem quedas; achada a causa do volante sempre à esquerda (eixo 92 enviado como botão); restam atraso a pé em escada, escalada atrasada e congelamentos no host — só leitura de logs e do executável, nenhum código mudado.
 - 2026-12-22 — Claude — **Rev. 61 (`0.1.60-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.60-rev61` (asi `d9e772ea…`), `beta/v2/` e `beta/` (asi `9504500c…`); não testada no jogo.
 - 2026-12-22 — Claude — 34 skins novas no F4 (Isaac Roth, dois pedestres, máfias irlandesa e albanesa, mais modelos das outras gangues), com nome e voz — build sem avisos, CTest 3×, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — **Rev. 60 (`0.1.59-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.59-rev60` (asi `623c53c5…`), `beta/v2/` e `beta/` (asi `a81d903d…`); não testada no jogo.
