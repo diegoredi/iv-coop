@@ -2,6 +2,7 @@
 #include "features/player_sync/control_history.hpp"
 #include "game/control_codec.hpp"
 #include "game/control_playback.hpp"
+#include "game/partner_rules.hpp"
 #include "game/path_follower.hpp"
 #include "game/player_pad.hpp"
 #include "game/timeline_record.hpp"
@@ -2168,6 +2169,27 @@ void TestPadStream() {
 
 void TestControlsInSession();
 
+void TestPartnerRules() {
+    using namespace ivcoop::game;
+    CoverHold cover;
+    CHECK(!cover.StayDown(false, true, 1000)); // not in cover
+    CHECK(cover.StayDown(true, false, 1100));
+    CHECK(!cover.StayDown(true, true, 1200)); // fires: leans out
+    CHECK(!cover.StayDown(true, false, 1800)); // between two bursts
+    CHECK(!cover.StayDown(true, true, 1850));
+    CHECK(!cover.StayDown(true, false, 1850 + CoverHold::kReturnMs - 1));
+    CHECK(cover.StayDown(true, false, 1850 + CoverHold::kReturnMs));
+    CHECK(cover.StayDown(true, false, 9000));
+    CHECK(!cover.StayDown(true, true, 0xFFFFFFF0u) && !cover.StayDown(true, false, 0x10u)); // the clock wraps
+    CHECK(Near(HeadingGap(350.0f, 10.0f), 20.0f, 0.01f) && Near(HeadingGap(-170.0f, 170.0f), 20.0f, 0.01f));
+    SteeringCheck check;
+    CHECK(check.AverageOff() == 0.0f);
+    check.Moved(0.0f, 0.0f, 1.0f);   // north as wanted
+    check.Moved(90.0f, 0.0f, 1.0f);  // north instead of west
+    check.Cameras(10.0f, 350.0f);
+    CHECK(Near(check.AverageOff(), 45.0f, 0.01f) && Near(check.camera_gap, 20.0f, 0.01f));
+}
+
 void TestControlsOnTheWire() {
     using namespace ivcoop::common;
     using namespace ivcoop::common::protocol;
@@ -2621,6 +2643,7 @@ void TestPlayerSignaturesAgainstExe() {
         CHECK(resolved->setup_intelligence == rebased(0x9F19C0));
         CHECK(resolved->place_player == rebased(0x93E380));
         CHECK(resolved->create_group == rebased(0xA2D490));
+        CHECK(resolved->camera_heading == rebased(0x9B6370) && reinterpret_cast<uintptr_t>(resolved->camera) == rebased(0x128E310));
         CHECK(resolved->get_ped_pad == rebased(0xA2B350) && resolved->get_ped_pad_flags == 0x218);
         CHECK(resolved->assign_task == rebased(0xB81480));
         CHECK(resolved->task_source_offset == 0xA80);
@@ -3499,6 +3522,7 @@ int main(int argc, char** argv) {
     TestReplicaStuck();
     TestFaultInfo();
     TestPadStream();
+    TestPartnerRules();
     TestControlsOnTheWire();
     TestControlPlayback();
     TestLateClimb();

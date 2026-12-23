@@ -11,6 +11,7 @@
 #include <windows.h>
 
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -30,6 +31,7 @@ using DefaultTaskFn = void*(__fastcall*)(void*, void*);
 using AssignTaskFn = void(__fastcall*)(void*, void*, void*, int, int);
 using CreateGroupFn = void(__fastcall*)(void*, void*);
 using ProcessInputFn = void(__fastcall*)(void*, void*);
+using CameraHeadingFn = float(__fastcall*)(void*, void*, void*, int);
 
 sig::PlayerAddresses g_addr;
 sig::PlayerInputAddresses g_input;
@@ -112,6 +114,17 @@ void* CreateGuarded(const sig::PlayerAddresses* a, int slot, const char* model_n
         return ped;
     } __except (NoteFault(GetExceptionInformation(), fault)) {
         return nullptr;
+    }
+}
+
+bool CameraHeadingGuarded(const sig::PlayerAddresses* a, void* ped, float* radians, DWORD* fault) noexcept {
+    __try {
+        if (!ped) ped = reinterpret_cast<FindPlayerPedFn>(a->find_player_ped)();
+        if (!ped) return false;
+        *radians = reinterpret_cast<CameraHeadingFn>(a->camera_heading)(a->camera, nullptr, ped, 1);
+        return true;
+    } __except (NoteFault(GetExceptionInformation(), fault)) {
+        return false;
     }
 }
 
@@ -275,6 +288,7 @@ bool Available() {
                   "Player peds ready: %d game player slots, pad %u bytes, ProcessInput clone flags at +0x%X.",
                   sig::kMaxGamePlayers, static_cast<unsigned>(g_addr.pad_size), static_cast<unsigned>(g_input.clone_flags_offset));
     common::logging::LogInfo(text);
+    if (!g_addr.camera_heading) common::logging::LogWarn("Player peds: walking camera not found; using the script camera.");
     return true;
 }
 
@@ -361,6 +375,22 @@ void ClearPad(int slot) {
 bool ReadLocalPad(PadFrame& out) {
     if (g_state != 1) return false;
     ReadPadFrame(g_addr.pad, out);
+    return true;
+}
+
+bool ReadWalkCamera(int slot, float& degrees) {
+    if (g_state != 1 || !g_addr.camera_heading || slot < 0 || slot >= sig::kMaxGamePlayers || (slot != 0 && !g_slots[slot].ped)) return false;
+    float radians = 0.0f;
+    DWORD fault = 0;
+    if (!CameraHeadingGuarded(&g_addr, slot == 0 ? nullptr : g_slots[slot].ped, &radians, &fault)) {
+        if (fault) {
+            g_addr.camera_heading = 0;
+            common::logging::LogWarn("Player peds: the walking camera could not be read; using the script camera.");
+        }
+        return false;
+    }
+    if (!std::isfinite(radians)) return false;
+    degrees = radians * 57.29578f;
     return true;
 }
 

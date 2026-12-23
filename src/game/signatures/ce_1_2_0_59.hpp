@@ -97,6 +97,10 @@ struct PlayerAddresses {
     // non-local player it returns the local player's pad.
     uintptr_t get_ped_pad = 0;
     size_t get_ped_pad_flags = 0;    // the clone flag it checks (must be the one of ProcessInput)
+    // float __thiscall Camera::(CPed*, bool): the heading (radians) a player's walking stick is relative to. The player
+    // the camera follows gets the follow camera's, any other the final camera's. 0 = not found (the rest still works).
+    uintptr_t camera_heading = 0;
+    void* camera = nullptr;
 };
 inline constexpr int kMaxGamePlayers = 32;
 

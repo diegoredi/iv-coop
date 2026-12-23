@@ -45,6 +45,8 @@ public:
         PadFrame pad{};
         Place place = Place::No; // put the character at the sample's position
         float gap = 0.0f;        // horizontal distance to the sample
+        float wanted_deg = 0.0f; // where the stick was aimed, when wanted_speed > 0
+        float wanted_speed = 0.0f;
     };
 
     Result Step(const ControlFrame& frame, const Self& self, uint32_t now_ms) {
@@ -107,6 +109,8 @@ public:
         if (wanted < 0.3f) {
             SetStick(out.pad, 0.0f, 0.0f);
         } else {
+            out.wanted_speed = wanted;
+            out.wanted_deg = std::atan2(-vx, vy) * 180.0f / std::numbers::pi_v<float>;
             const float relative = std::atan2(-vx, vy) - Radians(self.camera_deg);
             const float size = correcting ? 1.0f : std::max(push, 0.3f);
             SetStick(out.pad, -std::sin(relative) * size, std::cos(relative) * size);

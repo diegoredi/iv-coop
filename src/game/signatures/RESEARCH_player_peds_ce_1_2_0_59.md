@@ -131,3 +131,15 @@ the handlers above were found.
   `{0, 1}`, and `CreatePlayer` then makes that slot the local player: never call it on them. The skin is chosen at creation.
 - `SET_POLICE_IGNORE_PLAYER`, `CLEAR_WANTED_LEVEL` and `SET_PLAYER_INVINCIBLE` do use the player index (`0x93FBE0`).
 - `WARP_CHAR_FROM_CAR_TO_COORD` (`0xBAE5C0`) takes a character out of a car at once: used before a car is deleted.
+
+### Walking camera (after the first two-player test, rev. 59)
+
+- The on-foot move task (`0xCD4B00`, `0xCD4E60`) adds the stick angle to `0x9B6370(camera 0x128E310, ped, 1)` (radians):
+  the follow camera's heading for the ped that camera follows, else `[0x128E3A0]`, the final camera's heading, written
+  once a frame at `0xA88336`. Other tasks (`0xCFE6E0`, `0xBE59D0`, ...) read `[0x128E3A0]` directly.
+- `GET_GAME_CAM` + `GET_CAM_ROT` read another camera object; suspected to differ during transitions such as jacking a
+  car, when a copy ran the wrong way. Not confirmed in game: the timeline now logs the difference.
+- `UNLOCK_RAGDOLL(ped, false)` (`0xBAE3D0`): ragdoll state `[ped+0x7B8]` to 0, after standing up a ped above state 2;
+  `true` moves state 0 to 2.
+- Open: what makes a driver's copy leave its seat when the local player gets in or out (3 of 3). No reader of the local
+  pad was found for it.

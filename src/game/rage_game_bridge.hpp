@@ -3,6 +3,7 @@
 #include "game/control_playback.hpp"
 #include "game/episode_guard.hpp"
 #include "game/game_bridge.hpp"
+#include "game/partner_rules.hpp"
 #include "game/path_follower.hpp"
 #include "game/player_pad.hpp"
 #include "game/timeline_record.hpp"
@@ -134,6 +135,14 @@ private:
         bool police_ignore = false;
         bool start_on_path = true;    // just created or let go: first put exactly where the partner is, room included
         uint32_t wrong_room_since_ms = 0;
+        CoverHold cover;
+        bool ragdoll_locked = false;  // falls only when the partner does, not when a car's copy touches it here
+        common::EntityNetId seated_in = 0; // has sat in the partner's seat of this car
+        uint32_t reseated = 0;        // times it left that seat although the partner did not
+        SteeringCheck steering;       // this second
+        common::Vec3 last_position{};
+        float last_wanted_deg = 0.0f;
+        bool last_wanted = false;
         PathFollower follower;
         float gap = 0.0f;             // to where the partner was at the frame being played
         float max_gap = 0.0f;         // this second
@@ -280,6 +289,8 @@ private:
     void LogTestPlayerRoom(uint32_t now);
     void SteerTestPlayer(uint32_t now);
     bool ReadCameraYaw(float& degrees) const;
+    bool ReadWalkCamera(int slot, float& degrees) const; // what the game uses for that player (0 = local)
+    void LockRagdoll(RemotePed& ped, bool locked);
 
     // Second-by-second timeline: what was seen in every frame of the current second.
     struct PedSecond {

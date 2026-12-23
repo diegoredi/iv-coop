@@ -30,6 +30,9 @@ void SetPad(int slot, const PadFrame& frame);
 void ClearPad(int slot);
 // The local player's controls this frame.
 bool ReadLocalPad(PadFrame& out);
+// The camera heading (GTA degrees) the game applies to the walking stick of `slot`, 0 = the local player. It is not
+// always the script camera's: getting into a car, for one, the two differ.
+bool ReadWalkCamera(int slot, float& degrees);
 
 // Diagnostics: ProcessInput calls seen for the slot since it was created.
 uint32_t InputCalls(int slot);

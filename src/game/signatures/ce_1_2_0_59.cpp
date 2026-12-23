@@ -281,6 +281,9 @@ constexpr std::string_view kCreateGroup =
     "56 8B F1 8B 86 ? ? ? ? 85 C0 74 05 8D 48 70 EB 02 33 C9 83 B9 ? ? ? ? 00 7C";
 // CPlayerPed::GetPad: cmp [ecx+clone],0; jne null; cmp [ecx+clone+1],0; jne GetLocalPad; null: xor eax,eax; ret.
 constexpr std::string_view kGetPedPad = "80 B9 ? ? ? ? 00 75 0D 80 B9 ? ? ? ? 00 0F 85 ? ? ? ? 33 C0 C3";
+// The on-foot move task: push 1; push edi (ped); mov ecx,camera; call CameraHeading; fstp [esp+18h]; movss xmm0,[esp+10h].
+constexpr std::string_view kWalkCamera = "6A 01 57 B9 ? ? ? ? E8 ? ? ? ? D9 5C 24 18 F3 0F 10 44 24 10";
+constexpr std::string_view kCameraHeading = "56 57 6A 00 8B F9 8B 0D ? ? ? ? 6A 01 E8";
 // FindPlayerPed: mov eax,[local]; cmp eax,-1; je; mov eax,[players+eax*4]; test; je; mov eax,[eax+ped]; ret.
 constexpr std::string_view kFindPlayerPed = "A1 ? ? ? ? 83 F8 FF 74 ? 8B 04 85 ? ? ? ? 85 C0 74 ? 8B 80 ? ? ? ? C3";
 // CreatePlayer: frame; mov esi,[ebp+0Ch] (index); cmp [players+esi*4],0; je; push esi; call RemovePlayer.
@@ -359,6 +362,15 @@ std::optional<PlayerAddresses> ResolvePlayerAddresses(
     out.get_ped_pad = *ped_pad;
     out.get_ped_pad_flags = ReadOperand<uint32_t>(*ped_pad + 2);
     if (ReadOperand<uint32_t>(*ped_pad + 11) != out.get_ped_pad_flags + 1) return std::nullopt;
+    const auto walk = ScanPattern(code, code_size, kWalkCamera);
+    if (walk && !ScanPattern(reinterpret_cast<const uint8_t*>(*walk + 1), text + code_size - *walk - 1, kWalkCamera)) {
+        const auto heading = RelCallTarget(*walk + 8);
+        const auto camera = ReadOperand<uintptr_t>(*walk + 4);
+        if (in_code(heading, 15) && MatchesAt(heading, kCameraHeading, 15) && in_image(camera, 0x100)) {
+            out.camera_heading = heading;
+            out.camera = reinterpret_cast<void*>(camera);
+        }
+    }
     out.local_index = ReadOperand<int32_t*>(out.find_player_ped + 1);
     out.players = ReadOperand<void**>(out.find_player_ped + 13);
     out.info_ped_offset = ReadOperand<uint32_t>(out.find_player_ped + 23);

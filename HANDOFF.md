@@ -16,6 +16,17 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — correções do 1º teste a dois. NÃO publicado, NÃO testado no jogo (a próxima revisão é a 60)**
+- **Afastamento a pé:** o mod lia a direção da câmera por `GET_GAME_CAM`/`GET_CAM_ROT`; a tarefa de andar do jogo usa `0x9B6370(câmera, ped)`: câmera de perseguição para o jogador seguido, câmera final da tela para os outros. Agora os dois lados (quem envia e quem reproduz) chamam essa função (`player_peds::ReadWalkCamera`; sem ela, volta à nativa). É a causa mais provável, ainda não confirmada no jogo.
+- **Log novo por parceiro na timeline:** `steering: went N deg off its aim ... script camera up to N deg off | back in its seat N times`. Se `went` for alto com a correção, a causa é outra.
+- **Tiro na cobertura:** ao mirar/atirar, a cópia sai da cobertura, mira e mostra o tiro; volta 0,7 s depois do último (`partner_rules.hpp`, `CoverHold`).
+- **Motorista que saía do carro:** causa NÃO encontrada; se a cópia sai do banco sem o parceiro sair, é recolocada na hora (`its character left seat N by itself; put back.` no `ivcoop.log`). Carro já em movimento (> 2 m/s): entra direto, sem animação.
+- **Quedas:** a cópia só cai quando o parceiro cai (`UNLOCK_RAGDOLL` com false trava e também levanta quem está caindo).
+- **Não mexido:** vida da cópia mostrada como 200; `IS_VEH_WINDOW_INTACT` que falhou uma vez (protegida, só vidros).
+- **Verificado:** build sem avisos, CTest 3×, exe real (inclui `0x9B6370`), 42 pytest, FSD 0. As rodadas da suíte podem correr em paralelo se cada uma tiver `TEMP`/`TMP` próprio (~30 s tudo).
+- **Próximo:** publicar a rev. 60 se o usuário pedir e repetir o teste a dois, incluindo escalada, briga, prédio e o convidado dirigindo.
+
+### Passo anterior — 1º teste a dois da rev. 59 lido (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — 1º teste A DOIS da rev. 59 lido (21:22:45–21:25:16, pela Steam, ping ~29 ms): a etapa B FUNCIONA em rede, sem crash; 4 defeitos encontrados, nenhum corrigido ainda**
 - **Funcionou:** nos dois PCs `Partner N is game player S, driven by their own controls`; troca de skin durante a sessão recriou o jogador (slot 2); carro com motorista e carona por ~50 s com réplica a 0,0–0,8 m e 0 teleportes; andar mirando a 0,2–1,2 m.
 - **Defeito 1 — a pé, o boneco se afasta do caminho (o mais visível):** até 8,0 m no PC do host (21:23:00–02) e 5,9 m no do convidado (21:22:56–58). Não é só atraso: às 21:23:00 o convidado andava a ~2 m/s para oeste e a cópia CORREU para o norte. Causa NÃO provada; suspeita: o yaw de `GET_GAME_CAM`/`GET_CAM_ROT` não ser o que o jogo usa para aquele ped (o host estava roubando um carro nesse momento). Falta log: direção desejada, direção real, yaw lido e pad aplicado por parceiro.
@@ -617,6 +628,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — Correções do teste a dois: câmera de andar do próprio jogo, tiro na cobertura visível, cópia volta ao banco, quedas só quando o parceiro cai, log de direção — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — 1º teste a dois da rev. 59 lido: jogadores reais nos dois PCs, carro sincronizado, sem crash; defeitos: afastamento a pé (até 8 m), tiro na cobertura invisível, motorista sai do carro com o ENTER do outro, cópia derrubada perto do carro — sem mudança de código.
 - 2026-12-22 — Claude — Teste da rev. 59 lido (só o clone): sem crash, seguiu o caminho sem ser recolocado; escalada do clone e sessão a dois ainda não testadas — sem mudança de código.
 - 2026-12-22 — Claude — **Rev. 59 (`0.1.58-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.58-rev59` (asi `de1674f6…`), `beta/v2/` e `beta/` (asi `0cb8e60d…`) — CTest 3×, exe real, 42 pytest, FSD 0; não testada no jogo.

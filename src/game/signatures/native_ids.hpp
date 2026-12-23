@@ -239,6 +239,7 @@ inline constexpr uint32_t TASK_JUMP = 0x5E97106E;
 inline constexpr uint32_t TASK_LEAVE_CAR = 0x6B85214E;
 inline constexpr uint32_t TASK_LEAVE_CAR_IMMEDIATELY = 0x7BFB484F;
 inline constexpr uint32_t TASK_PUT_CHAR_DIRECTLY_INTO_COVER = 0x1FDD4860;
+inline constexpr uint32_t UNLOCK_RAGDOLL = 0x2F2F51E9;
 inline constexpr uint32_t WARP_CHAR_FROM_CAR_TO_COORD = 0x6A77506A;
 inline constexpr uint32_t WARP_CHAR_INTO_CAR = 0x73D3504A;
 inline constexpr uint32_t WARP_CHAR_INTO_CAR_AS_PASSENGER = 0x172376FE;
