@@ -16,6 +16,13 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — rev. 61 (`0.1.60-phase3-beta`) PUBLICADA, NÃO testada no jogo**
+- A pedido do usuário. Traz as 34 skins novas (passo abaixo) e tudo da rev. 60. Protocolo 5, launcher 2.1 sem mudança.
+- **Publicado e verificado (assinatura + SHA pelas três URLs públicas):** GitHub `v0.1.60-rev61` (latest; asi `d9e772ea…`, sem IP), Proxmox `beta/v2/` (mesmo asi) e `beta/` (asi `9504500c…`, com relay).
+- **Verificado:** builds sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
+- **Próximo:** teste a dois com OS DOIS na rev. 61: o roteiro da rev. 60 (ladeira com cada um ao volante, andar, tiro da cobertura, entrar e sair do carro, escalar, brigar, prédio) mais vestir Isaac Roth e uma gangue nova, e ver se o parceiro enxerga.
+
+### Passo anterior — skins novas (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — 34 skins novas no F4. NÃO publicado, NÃO testado no jogo (entra na rev. 61)**
 - O usuário perguntou pela "Jewish Mob". O jogo não tem um grupo de modelos com esse nome (`peds.ide`): entraram `IG_ISAAC` (Isaac Roth, o chefe) e os pedestres `M_Y_HASID_01` e `M_O_HASID_01`.
 - Também as máfias irlandesa (3) e albanesa (4) e os outros modelos das gangues que só tinham um. Nos três episódios: IV 71, TLAD 89, TBoGT 89 skins.
@@ -470,7 +477,7 @@
 - **Endereços reais (IP público, Proxmox, CT103, roteador):** só no arquivo local `.cache/ivcoop-publisher/servers.local.md` (fora do git). Os documentos usam os marcadores `<IP_PUBLICO>`, `<IP_PROXMOX>`, `<IP_CT103>` e `<GATEWAY_LAN>`.
 - **Launcher 2.0 / GitHub Releases (desde a rev. 42):** canal principal no GitHub, espelho em `beta/v2/`, canal antigo em `beta/` para o launcher 1.x. Ver `docs/AUTOUPDATE.md`.
 - **Feed de atualização (launcher):** container **CT103 `ivcoop-updates`** no Proxmox `<IP_PROXMOX>` (SSH com chave), arquivos em `/srv/ivcoop-updates/beta/`. URL pública: `https://<IP_PUBLICO>:18443/ivcoop/beta/latest.json` (CA interna do Caddy). Chave de assinatura: `.cache/ivcoop-publisher/signing/release-private.pem`. Revisões assinadas ficam em `dist/proxmox/beta-revision-N/`. Passo a passo em `docs/AUTOUPDATE.md` e na seção "Publicar uma revisão" abaixo.
-- **Revisão publicada e verificada atualmente:** **60** (`0.1.59-phase3-beta`), **protocolo 5**, launcher **2.1 (revisão 3)**: GitHub `v0.1.59-rev60` (asi `623c53c5…`, sem relay) + espelho `beta/v2/`, e canal antigo `beta/` (asi `a81d903d…`, com relay), todos verificados.
+- **Revisão publicada e verificada atualmente:** **61** (`0.1.60-phase3-beta`), **protocolo 5**, launcher **2.1 (revisão 3)**: GitHub `v0.1.60-rev61` (asi `d9e772ea…`, sem relay) + espelho `beta/v2/`, e canal antigo `beta/` (asi `9504500c…`, com relay), todos verificados.
 - **`src/game/rage_game_bridge.cpp` foi reconstruído na rev. 40** depois de ser zerado (ver "Último passo"): parte das funções foi reescrita e precisa de teste geral no jogo.
 - **Mudanças da rev. 34:** desfazer completo de cheats (armas, carro gerado, clima); cover do parceiro.
 - **Mudanças da rev. 33:** experimento local (tecla = no F9) com parceiros como player peds via `CREATE_PLAYER` (**removido em 2026-12-22**; a tecla `=` agora cria o jogador de teste do protótipo etapa A).
@@ -653,6 +660,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — **Rev. 61 (`0.1.60-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.60-rev61` (asi `d9e772ea…`), `beta/v2/` e `beta/` (asi `9504500c…`); não testada no jogo.
 - 2026-12-22 — Claude — 34 skins novas no F4 (Isaac Roth, dois pedestres, máfias irlandesa e albanesa, mais modelos das outras gangues), com nome e voz — build sem avisos, CTest 3×, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — **Rev. 60 (`0.1.59-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.59-rev60` (asi `623c53c5…`), `beta/v2/` e `beta/` (asi `a81d903d…`); não testada no jogo.
 - 2026-12-22 — Claude — Carro do parceiro: inclina nas ladeiras e recebe acelerador, freio e direção do motorista todo quadro; log de inclinação e pedais — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
