@@ -16,6 +16,13 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — rev. 62 (`0.1.61-phase3-beta`) PUBLICADA, NÃO testada no jogo**
+- A pedido do usuário. Traz as correções do teste da rev. 61 (passo abaixo). Protocolo 5, launcher 2.1 sem mudança.
+- **Publicado e verificado (assinatura + SHA pelas três URLs públicas):** GitHub `v0.1.61-rev62` (latest; asi `33632f2f…`, sem IP), Proxmox `beta/v2/` (mesmo asi) e `beta/` (asi `6e9ef705…`, com relay).
+- **Verificado:** builds sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
+- **Próximo:** teste a dois com OS DOIS na rev. 62, sem Alt+Tab: carro (na timeline, `steer` perto de 0 em linha reta), a escada do prédio, escalar, briga, prédio juntos e Isaac Roth.
+
+### Passo anterior — correções do teste da rev. 61 (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — correções do teste da rev. 61. NÃO publicado, NÃO testado no jogo (entra na rev. 62)**
 - **Volante à esquerda:** o controle 92 deixou de ser enviado e lido como botão; na cópia fica sempre em 128 (`kSteerAxis`, `control_codec.hpp`). O lugar do bit foi mantido, então o protocolo continua 5 e quem recebe de uma rev. antiga também ignora o bit.
 - **Escada:** quando a cópia está atrasada, segue o rastro por onde o parceiro passou, ponto a ponto, em vez de ir em linha reta (`FollowTrail`/`TrailTarget`, `path_follower.hpp`). Um teste novo com canto de parede reproduz o defeito no código antigo e passa no novo.
@@ -499,7 +506,7 @@
 - **Endereços reais (IP público, Proxmox, CT103, roteador):** só no arquivo local `.cache/ivcoop-publisher/servers.local.md` (fora do git). Os documentos usam os marcadores `<IP_PUBLICO>`, `<IP_PROXMOX>`, `<IP_CT103>` e `<GATEWAY_LAN>`.
 - **Launcher 2.0 / GitHub Releases (desde a rev. 42):** canal principal no GitHub, espelho em `beta/v2/`, canal antigo em `beta/` para o launcher 1.x. Ver `docs/AUTOUPDATE.md`.
 - **Feed de atualização (launcher):** container **CT103 `ivcoop-updates`** no Proxmox `<IP_PROXMOX>` (SSH com chave), arquivos em `/srv/ivcoop-updates/beta/`. URL pública: `https://<IP_PUBLICO>:18443/ivcoop/beta/latest.json` (CA interna do Caddy). Chave de assinatura: `.cache/ivcoop-publisher/signing/release-private.pem`. Revisões assinadas ficam em `dist/proxmox/beta-revision-N/`. Passo a passo em `docs/AUTOUPDATE.md` e na seção "Publicar uma revisão" abaixo.
-- **Revisão publicada e verificada atualmente:** **61** (`0.1.60-phase3-beta`), **protocolo 5**, launcher **2.1 (revisão 3)**: GitHub `v0.1.60-rev61` (asi `d9e772ea…`, sem relay) + espelho `beta/v2/`, e canal antigo `beta/` (asi `9504500c…`, com relay), todos verificados.
+- **Revisão publicada e verificada atualmente:** **62** (`0.1.61-phase3-beta`), **protocolo 5**, launcher **2.1 (revisão 3)**: GitHub `v0.1.61-rev62` (asi `33632f2f…`, sem relay) + espelho `beta/v2/`, e canal antigo `beta/` (asi `6e9ef705…`, com relay), todos verificados.
 - **`src/game/rage_game_bridge.cpp` foi reconstruído na rev. 40** depois de ser zerado (ver "Último passo"): parte das funções foi reescrita e precisa de teste geral no jogo.
 - **Mudanças da rev. 34:** desfazer completo de cheats (armas, carro gerado, clima); cover do parceiro.
 - **Mudanças da rev. 33:** experimento local (tecla = no F9) com parceiros como player peds via `CREATE_PLAYER` (**removido em 2026-12-22**; a tecla `=` agora cria o jogador de teste do protótipo etapa A).
@@ -659,7 +666,7 @@
 6. Seguir o roadmap do `MASTER_PROMPT.md` e do `docs/FEATURE_PARITY_MATRIX.md`.
 
 ## Pendências conhecidas
-- **Volante da cópia sempre à esquerda (rev. 59–61):** corrigido no código, falta publicar e testar no jogo.
+- **Volante da cópia sempre à esquerda (rev. 59–61):** corrigido na rev. 62, falta testar no jogo.
 - **O jogo para em Alt+Tab:** a sessão continua, mas quem saiu fica parado e a cópia do carro volta ao lugar em ~5 s.
 - **Etapa B, riscos a observar no teste a dois:** tarefas de mira/cobertura num jogador real (só foram usadas em pedestres); jogador real dirigindo o carro réplica com os próprios comandos; dano dobrado de soco num pedestre do host quando a mensagem chega antes do golpe; salvar o jogo com jogadores extras criados (o launcher copia os saves antes de abrir o jogo).
 - **CT103 em DHCP (resolvido no roteador em 2026-12-21; feeds e relay funcionam pela URL pública):** mudou de endereço e o encaminhamento de portas do roteador ficou apontando para o antigo; feed e relay fora do ar. O endereço antigo já foi pego por outro aparelho, então **não** fixe o CT103 nele: aponte os encaminhamentos para o endereço novo e reserve-o no roteador (ver "Último passo").
@@ -684,6 +691,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — **Rev. 62 (`0.1.61-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.61-rev62` (asi `33632f2f…`), `beta/v2/` e `beta/` (asi `6e9ef705…`); não testada no jogo.
 - 2026-12-22 — Claude — Correções do teste da rev. 61: volante da cópia, cópia atrasada segue o rastro do parceiro, detecção de preso pelo chão percorrido — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — Teste a dois da rev. 61 lido: carro na posição e inclinação certas, sem quedas; achada a causa do volante sempre à esquerda (eixo 92 enviado como botão); restam atraso a pé em escada, escalada atrasada e congelamentos no host — só leitura de logs e do executável, nenhum código mudado.
 - 2026-12-22 — Claude — **Rev. 61 (`0.1.60-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.60-rev61` (asi `d9e772ea…`), `beta/v2/` e `beta/` (asi `9504500c…`); não testada no jogo.
