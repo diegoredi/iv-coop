@@ -317,6 +317,76 @@ bool SetSpeed(bool vehicle, bool angular, int32_t handle, float x, float y, floa
 }
 } // namespace
 
+namespace {
+signatures::VehicleControlAddresses g_controls;
+int g_controls_state = 0; // 0 = not resolved yet, 1 = ready, -1 = unavailable
+
+bool ResolveControls() {
+    if (g_controls_state != 0) return g_controls_state > 0;
+    if (!ResolvePhysics()) return false; // the vehicle pool
+    const auto resolved = signatures::ResolveVehicleControls(g_game.code, g_game.code_size);
+    g_controls_state = resolved ? 1 : -1;
+    if (resolved) g_controls = *resolved;
+    else common::logging::LogWarn("Vehicle pedals not found in this GTAIV.exe; partners' cars use the game's own.");
+    return resolved.has_value();
+}
+
+// Reads (and with `set`, then writes) the control fields. No C++ objects here (required by __try).
+bool VehicleControlsGuarded(int32_t handle, const signatures::VehicleControlAddresses* a, VehicleControls* read,
+                            const VehicleControls* set, bool steer, DWORD* fault_code) noexcept {
+    __try {
+        void* const pool = *g_physics.vehicle_pool;
+        if (!pool) return false;
+        auto* const car = static_cast<uint8_t*>(reinterpret_cast<PoolGetAtFn>(g_physics.pool_get_at)(pool, nullptr, handle));
+        if (!car) return false;
+        uint8_t* const flags = car + a->flags;
+        if (read) {
+            read->gas = *reinterpret_cast<const float*>(car + a->gas);
+            read->brake = *reinterpret_cast<const float*>(car + a->brake);
+            read->steer = *reinterpret_cast<const float*>(car + a->steer);
+            read->handbrake = (*flags & signatures::kVehicleHandbrakeFlag) != 0;
+            read->engine_on = (*flags & signatures::kVehicleEngineFlag) != 0;
+            read->status = static_cast<int>(*reinterpret_cast<const uint32_t*>(car + a->status) >>
+                                            signatures::kVehicleStatusShift & signatures::kVehicleStatusMask);
+        }
+        if (set) {
+            *reinterpret_cast<float*>(car + a->gas) = set->gas;
+            *reinterpret_cast<float*>(car + a->brake) = set->brake;
+            *flags = static_cast<uint8_t>((*flags & ~signatures::kVehicleHandbrakeFlag) |
+                                          (set->handbrake ? signatures::kVehicleHandbrakeFlag : 0));
+            const auto* const handling = *reinterpret_cast<const uint8_t* const*>(car + a->handling);
+            if (steer && handling) {
+                *reinterpret_cast<float*>(car + a->steer) = set->steer;
+                *reinterpret_cast<float*>(car + a->steer_angle) =
+                    set->steer * *reinterpret_cast<const float*>(handling + a->handling_lock);
+            }
+        }
+        return true;
+    } __except (*fault_code = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool UseVehicleControls(int32_t handle, VehicleControls* read, const VehicleControls* set, bool steer) noexcept {
+    if (!handle || !ResolveControls()) return false;
+    DWORD fault_code = 0;
+    if (VehicleControlsGuarded(handle, &g_controls, read, set, steer, &fault_code)) return true;
+    if (fault_code != 0) {
+        g_controls_state = -1;
+        common::logging::LogError("Vehicle pedals faulted; partners' cars use the game's own from now on.");
+    }
+    return false;
+}
+} // namespace
+
+bool ReadVehicleControls(int32_t vehicle_handle, VehicleControls& out) noexcept {
+    return UseVehicleControls(vehicle_handle, &out, nullptr, false);
+}
+
+bool WriteVehicleControls(int32_t vehicle_handle, const VehicleControls& controls, bool steer) noexcept {
+    return UseVehicleControls(vehicle_handle, nullptr, &controls, steer);
+}
+
 bool HasEnginePhysics() noexcept { return ResolvePhysics(); }
 
 GameImage MainImage() noexcept { return {g_game.base, g_game.size, g_game.code, g_game.code_size}; }

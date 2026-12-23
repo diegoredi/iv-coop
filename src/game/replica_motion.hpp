@@ -11,10 +11,11 @@ namespace ivcoop::game {
 // Vehicle families that need their own replica physics (from the model on the receiving side).
 enum class VehicleClass : uint8_t { Ground, Boat, Heli, Bike };
 
-// A bike's lean is the rider's balance, not suspension: on the ground its replica follows the rider's
-// full orientation (lean and pitch too), or it stays upright in a turn and slides sideways.
+// Whether the replica takes the driver's pitch and roll as well as the heading. Its turn rate is written every frame, so
+// "leaving them to the suspension" wrote zero over whatever the road did: cars stayed level on slopes (seen in the
+// first two-player test) and bikes upright in turns. Boats and landed helicopters keep the water's or the skids'.
 constexpr bool FollowsDriverTilt(VehicleClass kind, bool airborne) {
-    return airborne || kind == VehicleClass::Bike;
+    return airborne || kind == VehicleClass::Bike || kind == VehicleClass::Ground;
 }
 
 // The AI driver given to a replica (so its wheels roll instead of skidding) would steer and lean a bike
@@ -176,6 +177,11 @@ inline bool ReplicaStuck(ReplicaGap& state, float distance, uint32_t now_ms) {
     return now_ms - state.since_ms >= kWindowMs;
 }
 
+// Nose up/down in degrees (0 = level): the slope a car stands on.
+inline float VehiclePitchDegrees(const common::Quat& rotation) {
+    return std::asin(std::clamp(VehicleForward(rotation).z, -1.0f, 1.0f)) * (180.0f / 3.14159265358979f);
+}
+
 // Vehicle heading (radians, 0 = +Y, counter-clockwise about +Z), from its forward axis.
 inline float VehicleYaw(const common::Quat& rotation) {
     const auto forward = VehicleForward(rotation);
@@ -190,8 +196,7 @@ inline float WrapRadians(float angle) {
 }
 
 // Rotation counterpart of BlendVehicleMotion: an angular velocity for CPhysical::SetTurnSpeed (world
-// axes, rad/s). On the ground only yaw is driven (target turn rate + heading error over 0.2 s), so
-// pitch and roll stay with the suspension; in the air the full orientation error is driven.
+// axes, rad/s): heading only (target turn rate + error over 0.2 s, no pitch or roll), or the full orientation error.
 struct VehicleSpin {
     common::Vec3 angular;
     bool snap = false; // too far off: set the orientation directly

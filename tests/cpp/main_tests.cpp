@@ -2171,6 +2171,24 @@ void TestControlsInSession();
 
 void TestPartnerRules() {
     using namespace ivcoop::game;
+    {
+        PadFrame pad = NeutralPad();
+        auto in = InputsFromPad(pad, 15.0f);
+        CHECK(in.gas == 0.0f && in.brake == 0.0f && in.steer == 0.0f && !in.handbrake); // coasting: wheels free
+        pad[control_codec::Index("VEH_ACCELERATE")] = 255;
+        pad[control_codec::Index("VEH_MOVE_LEFT")] = 255;
+        in = InputsFromPad(pad, 15.0f);
+        CHECK(Near(in.gas, 1.0f) && in.brake == 0.0f && Near(in.steer, 1.0f));
+        in = InputsFromPad(pad, -5.0f); // rolling back: the same pedal brakes
+        CHECK(in.gas == 0.0f && Near(in.brake, 1.0f));
+        pad = NeutralPad();
+        pad[control_codec::Index("VEH_BRAKE")] = 255;
+        pad[control_codec::Index("VEH_HANDBRAKE")] = 255;
+        in = InputsFromPad(pad, 15.0f);
+        CHECK(in.gas == 0.0f && Near(in.brake, 1.0f) && in.handbrake);
+        in = InputsFromPad(pad, 0.0f); // stopped: reverse
+        CHECK(Near(in.gas, -1.0f) && in.brake == 0.0f);
+    }
     CoverHold cover;
     CHECK(!cover.StayDown(false, true, 1000)); // not in cover
     CHECK(cover.StayDown(true, false, 1100));
@@ -2643,6 +2661,12 @@ void TestPlayerSignaturesAgainstExe() {
         CHECK(resolved->setup_intelligence == rebased(0x9F19C0));
         CHECK(resolved->place_player == rebased(0x93E380));
         CHECK(resolved->create_group == rebased(0xA2D490));
+        const auto controls = ivcoop::game::signatures::ResolveVehicleControls(code, code_size);
+        CHECK(controls.has_value());
+        if (controls) {
+            CHECK(controls->gas == 0x1078 && controls->brake == 0x107C && controls->steer == 0x1080 && controls->steer_angle == 0x1088);
+            CHECK(controls->handling == 0xDC8 && controls->handling_lock == 0x84 && controls->flags == 0xF14 && controls->status == 0x28);
+        }
         CHECK(resolved->camera_heading == rebased(0x9B6370) && reinterpret_cast<uintptr_t>(resolved->camera) == rebased(0x128E310));
         CHECK(resolved->get_ped_pad == rebased(0xA2B350) && resolved->get_ped_pad_flags == 0x218);
         CHECK(resolved->assign_task == rebased(0xB81480));
@@ -2752,7 +2776,8 @@ void TestVehicleBlend() {
     using ivcoop::game::FollowsDriverTilt;
     using ivcoop::game::DrivesReplicaWithAi;
     using ivcoop::game::MissionExtrasFor;
-    CHECK(FollowsDriverTilt(VehicleClass::Bike, false) && !FollowsDriverTilt(VehicleClass::Ground, false));
+    CHECK(FollowsDriverTilt(VehicleClass::Bike, false) && FollowsDriverTilt(VehicleClass::Ground, false));
+    CHECK(!FollowsDriverTilt(VehicleClass::Boat, false) && !FollowsDriverTilt(VehicleClass::Heli, false));
     CHECK(FollowsDriverTilt(VehicleClass::Ground, true));
     CHECK(PlaceOnGround(VehicleClass::Bike, false) && !FollowsDriverHeight(VehicleClass::Bike, false));
     CHECK(DrivesReplicaWithAi(VehicleClass::Ground) && !DrivesReplicaWithAi(VehicleClass::Bike));
@@ -2765,7 +2790,11 @@ void TestVehicleBlend() {
     spin = BlendVehicleRotation(upright, lean(15.0f), 0.0f, FollowsDriverTilt(VehicleClass::Bike, false));
     CHECK(!spin.snap && std::fabs(spin.angular.y) > 0.5f); // the replica leans into the turn
     spin = BlendVehicleRotation(upright, lean(15.0f), 0.0f, FollowsDriverTilt(VehicleClass::Ground, false));
-    CHECK(Near(spin.angular.y, 0.0f)); // a car leaves its roll to the suspension
+    CHECK(std::fabs(spin.angular.y) > 0.5f); // so does a car on a cambered road
+    spin = BlendVehicleRotation(facing_north, pitch10, 0.0f, FollowsDriverTilt(VehicleClass::Ground, false));
+    CHECK(Near(spin.angular.x, rad10 / 0.2f, 0.01f)); // and it climbs a slope nose up
+    CHECK(Near(ivcoop::game::VehiclePitchDegrees(pitch10), 10.0f, 0.05f));
+    CHECK(Near(ivcoop::game::VehiclePitchDegrees(yaw(70.0f)), 0.0f, 0.05f));
     // A steady turn: on target, the bike's copy still turns at the rider's rate (no lag outside the curve).
     spin = BlendVehicleRotation(lean(10.0f), lean(10.0f), 0.8f, FollowsDriverTilt(VehicleClass::Bike, false));
     CHECK(Near(spin.angular.z, 0.8f, 0.01f));

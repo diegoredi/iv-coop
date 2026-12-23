@@ -143,3 +143,15 @@ the handlers above were found.
   `true` moves state 0 to 2.
 - Open: what makes a driver's copy leave its seat when the local player gets in or out (3 of 3). No reader of the local
   pad was found for it.
+
+### What drives a partner's car (after the first two-player test, rev. 59)
+
+- Vehicle fields: gas `+0x1078`, brake `+0x107C`, steer `+0x1080` (left positive), wheel angle `+0x1088` (= steer *
+  `[handling +0x84]`, handling at `+0xDC8`), flags `+0xF14` (0x80 handbrake, 0x08 engine on), driver `+0xF50`,
+  status `+0x28` bits 10-14.
+- `CAutomobile` control update `0xC341F0` switches on the status (table `0xC34760`). Status 0 (player): `GetPad(driver)`,
+  then only if `0x48FA50(driver)` is true the input function `0xC34AF0` runs (vtable `+0x158`; pedals in `0xA4B360`).
+  Otherwise the fields keep their last values. `0x48FA50` is encrypted in the file and was not read.
+- Other statuses write brakes themselves (3, 4: up to full brake and handbrake; 5: autopilot).
+- So the mod writes the fields each script tick, before the vehicle update. If the input function does run, it
+  overwrites them from the same pad.

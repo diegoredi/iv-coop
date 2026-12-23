@@ -184,6 +184,11 @@ struct CarSecond {
     float max_gap = 0.0f;
     Vec3 said{};
     float said_speed = 0.0f;
+    float pitch = 0.0f, said_pitch = 0.0f; // degrees, nose up
+    float max_tilt_gap = 0.0f;             // orientation, degrees
+    bool driven = false;                   // by a partner's real player; what the game had left in the car's controls:
+    rage::VehicleControls found{};
+    uint32_t held = 0;                     // frames braked although the partner was not braking
 };
 std::unordered_map<int32_t, CarSecond> g_car_seconds;
 
@@ -217,6 +222,9 @@ bool BlendReplicaCar(int32_t handle, const Vec3& pos, const common::Quat& rot, c
     second.max_gap = std::max(second.max_gap, gap);
     second.said = pos;
     second.said_speed = std::hypot(speed.x, speed.y);
+    second.pitch = VehiclePitchDegrees(current_rot);
+    second.said_pitch = VehiclePitchDegrees(rot);
+    second.max_tilt_gap = std::max(second.max_tilt_gap, QuatAngleDegrees(current_rot, rot));
     if (blend.teleport) ++second.teleports;
     static std::unordered_map<int32_t, uint32_t> last_rotation_ms; // small orientation fixes at most 4x/s
     auto& last = last_rotation_ms[handle];
@@ -1152,7 +1160,8 @@ bool RageGameBridge::SteerPartner(common::PlayerId id, PartnerRole role) {
     const auto due = partner_controls_[id].playback.Step(static_cast<uint32_t>(SteadyMs()), self.position, self.states);
     if (!due || role == PartnerRole::Idle || role == PartnerRole::Driver) {
         ped.last_wanted = false;
-        player_peds::SetPad(ped.slot, due ? PartnerPad(due->pad, role) : NeutralPad());
+        ped.driving = due ? PartnerPad(due->pad, role) : NeutralPad();
+        player_peds::SetPad(ped.slot, ped.driving);
         return due.has_value();
     }
     if (ped.start_on_path) {
@@ -1463,6 +1472,16 @@ std::string RageGameBridge::TakeTimelineSecond() {
                               "gap now %.1f m, max %.1f m | %u teleports\n",
                               static_cast<unsigned>(net_id), at.x, at.y, at.z, std::hypot(velocity.x, velocity.y), car.said.x,
                               car.said.y, car.said.z, car.said_speed, Distance(at, car.said), car.max_gap, car.teleports);
+                out += line;
+                std::snprintf(line, sizeof(line), "           slope: copy %+.0f deg, driver %+.0f deg | orientation off by up to %.0f deg\n",
+                              car.pitch, car.said_pitch, car.max_tilt_gap);
+                if (car.driven) {
+                    out += line;
+                    std::snprintf(line, sizeof(line), "           controls the game had left in it: gas %.2f, brake %.2f, steer %.2f%s, engine %s, status %d | "
+                                  "braked without the driver braking in %u of %u frames\n",
+                                  car.found.gas, car.found.brake, car.found.steer, car.found.handbrake ? ", HANDBRAKE" : "",
+                                  car.found.engine_on ? "on" : "off", car.found.status, car.held, car.frames);
+                }
             }
             out += line;
         }
@@ -1843,6 +1862,31 @@ bool RageGameBridge::BindWorldVehicle(common::EntityNetId id, const std::string&
     return true;
 }
 
+// The game does not always hand a partner's pad to their car (part of that check is not known), and then the pedals
+// keep whatever was last in them: a parked car's full brake locks the wheels while the blend drags it along (seen in
+// the first two-player test). Written every frame, the wheels do what the partner's do either way.
+void RageGameBridge::ApplyDriverInputs(int32_t car, const RemotePed& driver) {
+    const auto kind = ClassOfVehicle(car);
+    if (kind != VehicleClass::Ground && kind != VehicleClass::Bike) return;
+    rage::VehicleControls now;
+    common::Quat rot{};
+    Vec3 speed;
+    if (!rage::ReadVehicleControls(car, now) || !ReadCarWorldVelocity(car, speed) ||
+        !Invoke<void>(native::GET_VEHICLE_QUATERNION, car, &rot.x, &rot.y, &rot.z, &rot.w)) return;
+    const auto forward = VehicleForward(rot);
+    const auto wanted = InputsFromPad(driver.driving, speed.x * forward.x + speed.y * forward.y + speed.z * forward.z);
+    auto& second = g_car_seconds[car];
+    second.driven = true;
+    second.found = now;
+    if ((now.handbrake && !wanted.handbrake) || now.brake > wanted.brake + 0.2f) ++second.held;
+    rage::VehicleControls next;
+    next.gas = wanted.gas;
+    next.brake = wanted.brake;
+    next.handbrake = wanted.handbrake;
+    next.steer = now.steer + (wanted.steer - now.steer) * std::min(1.0f, frame_seconds_ * 5.0f); // the wheel takes ~0.2 s
+    rage::WriteVehicleControls(car, next, kind == VehicleClass::Ground);
+}
+
 void RageGameBridge::ApplyRemoteVehicle(common::EntityNetId id, const std::string& model, const Vec3& pos,
                                       const common::Quat& rot, const Vec3& speed, bool airborne) {
     if (!episode_guard_.IsVehicleModelSyncable(model)) return;
@@ -1865,6 +1909,12 @@ void RageGameBridge::ApplyRemoteVehicle(common::EntityNetId id, const std::strin
         return (remote.driveby || remote.slot) && PedExists(remote.handle) && CurrentCar(remote.handle) == car.handle;
     });
     if (!driver_busy) UpdateReplicaDriver(car.handle, pos, speed, airborne, game_time_ms_);
+    for (const auto& remote : remote_peds_) {
+        if (remote.slot && PedExists(remote.handle) && CurrentCar(remote.handle) == car.handle &&
+            GetSeat(car.handle, remote.handle) == 0) {
+            ApplyDriverInputs(car.handle, remote);
+        }
+    }
     for (common::PlayerId player = 0; player < common::kMaxPlayers; ++player) {
         if (remote_seats_[player].vehicle == id) ApplySeat(player);
     }

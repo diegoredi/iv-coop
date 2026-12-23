@@ -140,6 +140,7 @@ private:
         common::EntityNetId seated_in = 0; // has sat in the partner's seat of this car
         uint32_t reseated = 0;        // times it left that seat although the partner did not
         SteeringCheck steering;       // this second
+        PadFrame driving = NeutralPad(); // the partner's controls while at the wheel
         common::Vec3 last_position{};
         float last_wanted_deg = 0.0f;
         bool last_wanted = false;
@@ -291,6 +292,7 @@ private:
     bool ReadCameraYaw(float& degrees) const;
     bool ReadWalkCamera(int slot, float& degrees) const; // what the game uses for that player (0 = local)
     void LockRagdoll(RemotePed& ped, bool locked);
+    void ApplyDriverInputs(int32_t car, const RemotePed& driver);
 
     // Second-by-second timeline: what was seen in every frame of the current second.
     struct PedSecond {

@@ -4,7 +4,9 @@
 #include "game/player_pad.hpp"
 #include "game/timeline_record.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <string_view>
 
@@ -96,6 +98,27 @@ inline PadFrame PartnerPad(const PadFrame& pad, PartnerRole role) {
         for (size_t i = 4; i < kept.axes.size(); ++i) kept.axes[i] = i < kFirstPedal ? 128 : 0;
     }
     return UnpackControls(kept.buttons, kept.axes);
+}
+
+// What a driver's controls ask of the car, as the game itself works them out: the pedal against the way it is rolling
+// brakes, the other one drives.
+struct DriverInputs {
+    float gas = 0.0f;   // -1 (reverse) .. 1
+    float brake = 0.0f; // 0 .. 1
+    float steer = 0.0f; // -1 (right) .. 1 (left)
+    bool handbrake = false;
+};
+
+inline DriverInputs InputsFromPad(const PadFrame& pad, float forward_speed) {
+    using control_codec::Index;
+    const auto axis = [&pad](size_t i) { return static_cast<float>(pad[i]); };
+    DriverInputs out;
+    const float pedal = (axis(Index("VEH_ACCELERATE")) - axis(Index("VEH_BRAKE"))) / 255.0f;
+    if (std::fabs(forward_speed) > 0.5f && pedal * forward_speed < 0.0f) out.brake = std::fabs(pedal);
+    else out.gas = pedal;
+    out.steer = std::clamp((axis(Index("VEH_MOVE_LEFT")) - axis(Index("VEH_MOVE_RIGHT"))) / 127.0f, -1.0f, 1.0f);
+    out.handbrake = pad[Index("VEH_HANDBRAKE")] > 127 || pad[Index("VEH_HANDBRAKE_ALT")] > 127;
+    return out;
 }
 
 } // namespace ivcoop::game

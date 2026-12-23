@@ -29,6 +29,19 @@ bool SetPedMoveSpeed(int32_t ped_handle, float x, float y, float z) noexcept;
 bool SetVehicleMoveSpeed(int32_t vehicle_handle, float x, float y, float z) noexcept;
 // Angular velocity (rad/s, world axes) through CPhysical::SetTurnSpeed; false if not resolved.
 bool SetVehicleTurnSpeed(int32_t vehicle_handle, float x, float y, float z) noexcept;
+
+// What the vehicle's driver does with it, in the engine's own fields. False if not found in this GTAIV.exe.
+struct VehicleControls {
+    float gas = 0.0f;       // -1 (reverse) .. 1
+    float brake = 0.0f;     // 0 .. 1
+    float steer = 0.0f;     // -1 (right) .. 1 (left)
+    bool handbrake = false;
+    bool engine_on = false; // read only
+    int status = -1;        // read only: who controls it, 0 = a player's pad
+};
+bool ReadVehicleControls(int32_t vehicle_handle, VehicleControls& out) noexcept;
+// steer: false leaves the steering alone (a bike's follows its lean).
+bool WriteVehicleControls(int32_t vehicle_handle, const VehicleControls& controls, bool steer) noexcept;
 // Every live ped/vehicle in the engine pool (script handles), so the host can mirror all of them and not
 // only what random-search natives happen to return. known_handle must be a live entity of that pool: the
 // pool layout is checked against CPool::GetAt for it first. False (and nothing listed) when unavailable.

@@ -16,6 +16,15 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — carro do parceiro: rodas e ladeiras. NÃO publicado, NÃO testado no jogo (entra na rev. 60)**
+- **Relato do usuário:** no PC do convidado o carro ficava com as rodas travadas, derrapando, e reto nas subidas e descidas. A posição estava certa (0 a 0,8 m), por isso o log da rev. 59 não mostrou.
+- **Carro reto (causa achada no código):** o mod grava a velocidade de rotação do carro a cada quadro e, no chão, gravava zero na inclinação. Agora carros seguem a orientação completa do motorista, como as motos (`FollowsDriverTilt`).
+- **Rodas travadas (causa provável, não confirmada):** o jogo só entrega o controle ao carro depois de uma verificação que está numa parte protegida do executável; se ela falha, os pedais ficam no último valor (carro estacionado = freio total). Agora o mod grava todo quadro acelerador, freio, freio de mão e direção do parceiro (`ApplyDriverInputs`, `InputsFromPad`, `rage::WriteVehicleControls`; posições achadas por assinatura em `ResolveVehicleControls`).
+- **Log novo por carro na timeline:** `slope: copy N deg, driver N deg | orientation off by up to N deg` e `controls the game had left in it: gas, brake, steer, HANDBRAKE, engine, status | braked without the driver braking in N of N frames`. Muitos quadros freados = causa confirmada; nenhum = a causa é outra.
+- **Verificado:** build sem avisos, CTest 3×, exe real (inclui os campos novos), 42 pytest, FSD 0.
+- **Próximo:** publicar a rev. 60 se o usuário pedir; no teste a dois, dirigir em ladeira nos dois sentidos (host e convidado ao volante), além do que está no passo anterior.
+
+### Passo anterior — correções do 1º teste a dois (Claude, 2026-12-22; também na rev. 60)
 **2026-12-22 — Claude (Claude Code) — correções do 1º teste a dois. NÃO publicado, NÃO testado no jogo (a próxima revisão é a 60)**
 - **Afastamento a pé:** o mod lia a direção da câmera por `GET_GAME_CAM`/`GET_CAM_ROT`; a tarefa de andar do jogo usa `0x9B6370(câmera, ped)`: câmera de perseguição para o jogador seguido, câmera final da tela para os outros. Agora os dois lados (quem envia e quem reproduz) chamam essa função (`player_peds::ReadWalkCamera`; sem ela, volta à nativa). É a causa mais provável, ainda não confirmada no jogo.
 - **Log novo por parceiro na timeline:** `steering: went N deg off its aim ... script camera up to N deg off | back in its seat N times`. Se `went` for alto com a correção, a causa é outra.
@@ -628,6 +637,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — Carro do parceiro: inclina nas ladeiras e recebe acelerador, freio e direção do motorista todo quadro; log de inclinação e pedais — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — Correções do teste a dois: câmera de andar do próprio jogo, tiro na cobertura visível, cópia volta ao banco, quedas só quando o parceiro cai, log de direção — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — 1º teste a dois da rev. 59 lido: jogadores reais nos dois PCs, carro sincronizado, sem crash; defeitos: afastamento a pé (até 8 m), tiro na cobertura invisível, motorista sai do carro com o ENTER do outro, cópia derrubada perto do carro — sem mudança de código.
 - 2026-12-22 — Claude — Teste da rev. 59 lido (só o clone): sem crash, seguiu o caminho sem ser recolocado; escalada do clone e sessão a dois ainda não testadas — sem mudança de código.

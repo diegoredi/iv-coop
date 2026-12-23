@@ -62,6 +62,26 @@ std::optional<PhysicsAddresses> ResolvePhysicsAddresses(
     uintptr_t set_object_rotation_velocity_handler,
     const uint8_t* image, size_t image_size, const uint8_t* code, size_t code_size
 );
+
+// Where a vehicle keeps what its driver does (offsets in the engine's vehicle object), read from the code that turns
+// the player's pad into them. The same for cars and bikes.
+struct VehicleControlAddresses {
+    uint32_t gas = 0;             // float, -1 (reverse) .. 1
+    uint32_t brake = 0;           // float, 0 .. 1
+    uint32_t steer = 0;           // float, -1 (right) .. 1 (left)
+    uint32_t steer_angle = 0;     // float, radians: steer * the handling's lock
+    uint32_t handling = 0;        // handling data pointer
+    uint32_t handling_lock = 0;   // float in it
+    uint32_t flags = 0;           // byte: see below
+    uint8_t status = 0;           // dword: bits 10-14 = who controls it
+};
+inline constexpr uint8_t kVehicleHandbrakeFlag = 0x80;
+inline constexpr uint8_t kVehicleEngineFlag = 0x08;
+inline constexpr uint32_t kVehicleStatusShift = 10;
+inline constexpr uint32_t kVehicleStatusMask = 0x1F; // 0 = a player's pad
+
+std::optional<VehicleControlAddresses> ResolveVehicleControls(const uint8_t* code, size_t code_size);
+
 ScriptThread* FindLiveScriptThread(const ScriptThreadArray* threads) noexcept;
 // Name of the most recently started live script thread (missions are started as new threads).
 std::string NewestScriptThreadName(const ScriptThreadArray* threads);

@@ -171,6 +171,51 @@ constexpr std::string_view kAngularVirtualCall = "FF 92 B0 00 00 00";
 
 } // namespace
 
+namespace {
+// The car's input function: push brake_hold; mov ecx,car; push pad; movss [car+steer],xmm0; call Pedals;
+// mov eax,[car+handling]; movss xmm3,[eax+lock]; mulss xmm3,[car+steer]; movss [car+steer_angle],xmm3.
+constexpr std::string_view kVehicleSteer = "FF 74 24 14 8B CF 56 F3 0F 11 87 ? ? ? ? E8 ? ? ? ? 8B 87 ? ? ? ? F3 0F 10 98 ? ? ? ? "
+                                           "F3 0F 59 9F ? ? ? ? F3 0F 11 9F";
+// Pedals(pad, brake_hold), when holding: brake = 1, gas = 0.
+constexpr std::string_view kVehiclePedals = "80 7D 0C 00 F3 0F 11 4C 24 18 74 ? C7 87 ? ? ? ? 00 00 80 3F C7 87 ? ? ? ? 00 00 00 00";
+// push pad; call IsHandbrakeOn; cl = [car+flags] & 7Fh | al << 7.
+constexpr std::string_view kVehicleHandbrake = "50 E8 ? ? ? ? 8A 8F ? ? ? ? 80 E1 7F C0 E0 07 0A C8 88 8F";
+// status = [car+28h] >> 10 & 1Fh.
+constexpr std::string_view kVehicleStatus = "8B 46 ? C1 E8 0A 83 E0 1F 83 F8 02 74 ? 83 F8 03 74 ? 85 C0";
+} // namespace
+
+std::optional<VehicleControlAddresses> ResolveVehicleControls(const uint8_t* code, size_t code_size) {
+    const auto text = reinterpret_cast<uintptr_t>(code);
+    const auto only = [&](std::string_view pattern) -> uintptr_t {
+        const auto found = ScanPattern(code, code_size, pattern);
+        if (!found) return 0;
+        const size_t next = *found - text + 1;
+        return ScanPattern(code + next, code_size - next, pattern) ? 0 : *found;
+    };
+    const uintptr_t steer = only(kVehicleSteer), pedals = only(kVehiclePedals), handbrake = only(kVehicleHandbrake),
+                    status = only(kVehicleStatus);
+    if (!steer || !pedals || !handbrake || !status) return std::nullopt;
+    VehicleControlAddresses out;
+    out.steer = ReadOperand<uint32_t>(steer + 11);
+    out.handling = ReadOperand<uint32_t>(steer + 22);
+    out.handling_lock = ReadOperand<uint32_t>(steer + 30);
+    out.steer_angle = ReadOperand<uint32_t>(steer + 46);
+    out.brake = ReadOperand<uint32_t>(pedals + 14);
+    out.gas = ReadOperand<uint32_t>(pedals + 24);
+    out.flags = ReadOperand<uint32_t>(handbrake + 8);
+    out.status = ReadOperand<uint8_t>(status + 2);
+    // The steering code calls the pedal code, and follows the handbrake's in the same function.
+    const uintptr_t called = RelCallTarget(steer + 15);
+    if (called > pedals || pedals - called > 0x100 || handbrake > steer || steer - handbrake > 0x400 ||
+        ReadOperand<uint32_t>(steer + 38) != out.steer || ReadOperand<uint32_t>(handbrake + 22) != out.flags) {
+        return std::nullopt;
+    }
+    for (const uint32_t offset : {out.gas, out.brake, out.steer, out.steer_angle, out.handling, out.handling_lock, out.flags}) {
+        if (offset > 0x2000) return std::nullopt;
+    }
+    return out;
+}
+
 std::optional<PhysicsAddresses> ResolvePhysicsAddresses(
     uintptr_t set_char_velocity_handler, uintptr_t get_car_speed_vector_handler,
     uintptr_t set_object_rotation_velocity_handler,
