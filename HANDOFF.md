@@ -16,6 +16,13 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — rev. 63 (`0.1.62-phase3-beta`) PUBLICADA, NÃO testada no jogo**
+- A pedido do usuário. Traz a correção da troca de skin em interiores (passo abaixo) e tudo da rev. 62. Protocolo 5, launcher 2.1 sem mudança.
+- **Publicado e verificado (assinatura + SHA pelas três URLs públicas):** GitHub `v0.1.62-rev63` (latest; asi `158ae1dd…`, sem IP), Proxmox `beta/v2/` (mesmo asi) e `beta/` (asi `683b16dc…`, com relay).
+- **Verificado:** builds sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
+- **Próximo:** (1) sozinho: trocar a skin no apartamento e sair pela porta; (2) a dois, OS DOIS na rev. 63, sem Alt+Tab: carro (na timeline, `steer` perto de 0 em linha reta), escada do prédio, escalar, briga, prédio juntos, Isaac Roth.
+
+### Passo anterior — trocar de skin dentro do prédio (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — trocar de skin dentro do prédio. NÃO publicado, NÃO testado no jogo (entra na rev. 63)**
 - **Relato do usuário:** ao trocar a skin no apartamento, as paredes somem e ele não consegue sair.
 - **Causa (confirmada na timeline da rev. 61):** `CHANGE_PLAYER_MODEL` cria um corpo novo e o jogo o registra na rua: às 22:12:59 (host) e 22:13:09 (convidado) o `place:` passou de `indoors (room 0x…)` para `outside (room 0x00000000)` na mesma posição, e assim ficou até o fim do log. O parceiro recebe a mesma sala errada (`taken out of a room they left`).
@@ -514,7 +521,7 @@
 - **Endereços reais (IP público, Proxmox, CT103, roteador):** só no arquivo local `.cache/ivcoop-publisher/servers.local.md` (fora do git). Os documentos usam os marcadores `<IP_PUBLICO>`, `<IP_PROXMOX>`, `<IP_CT103>` e `<GATEWAY_LAN>`.
 - **Launcher 2.0 / GitHub Releases (desde a rev. 42):** canal principal no GitHub, espelho em `beta/v2/`, canal antigo em `beta/` para o launcher 1.x. Ver `docs/AUTOUPDATE.md`.
 - **Feed de atualização (launcher):** container **CT103 `ivcoop-updates`** no Proxmox `<IP_PROXMOX>` (SSH com chave), arquivos em `/srv/ivcoop-updates/beta/`. URL pública: `https://<IP_PUBLICO>:18443/ivcoop/beta/latest.json` (CA interna do Caddy). Chave de assinatura: `.cache/ivcoop-publisher/signing/release-private.pem`. Revisões assinadas ficam em `dist/proxmox/beta-revision-N/`. Passo a passo em `docs/AUTOUPDATE.md` e na seção "Publicar uma revisão" abaixo.
-- **Revisão publicada e verificada atualmente:** **62** (`0.1.61-phase3-beta`), **protocolo 5**, launcher **2.1 (revisão 3)**: GitHub `v0.1.61-rev62` (asi `33632f2f…`, sem relay) + espelho `beta/v2/`, e canal antigo `beta/` (asi `6e9ef705…`, com relay), todos verificados.
+- **Revisão publicada e verificada atualmente:** **63** (`0.1.62-phase3-beta`), **protocolo 5**, launcher **2.1 (revisão 3)**: GitHub `v0.1.62-rev63` (asi `158ae1dd…`, sem relay) + espelho `beta/v2/`, e canal antigo `beta/` (asi `683b16dc…`, com relay), todos verificados.
 - **`src/game/rage_game_bridge.cpp` foi reconstruído na rev. 40** depois de ser zerado (ver "Último passo"): parte das funções foi reescrita e precisa de teste geral no jogo.
 - **Mudanças da rev. 34:** desfazer completo de cheats (armas, carro gerado, clima); cover do parceiro.
 - **Mudanças da rev. 33:** experimento local (tecla = no F9) com parceiros como player peds via `CREATE_PLAYER` (**removido em 2026-12-22**; a tecla `=` agora cria o jogador de teste do protótipo etapa A).
@@ -674,7 +681,7 @@
 6. Seguir o roadmap do `MASTER_PROMPT.md` e do `docs/FEATURE_PARITY_MATRIX.md`.
 
 ## Pendências conhecidas
-- **Trocar de skin em interior (até a rev. 62):** paredes somem e a porta não funciona; corrigido no código, falta publicar e testar.
+- **Trocar de skin em interior (até a rev. 62):** paredes somem e a porta não funciona; corrigido na rev. 63, falta testar no jogo.
 - **Volante da cópia sempre à esquerda (rev. 59–61):** corrigido na rev. 62, falta testar no jogo.
 - **O jogo para em Alt+Tab:** a sessão continua, mas quem saiu fica parado e a cópia do carro volta ao lugar em ~5 s.
 - **Etapa B, riscos a observar no teste a dois:** tarefas de mira/cobertura num jogador real (só foram usadas em pedestres); jogador real dirigindo o carro réplica com os próprios comandos; dano dobrado de soco num pedestre do host quando a mensagem chega antes do golpe; salvar o jogo com jogadores extras criados (o launcher copia os saves antes de abrir o jogo).
@@ -700,6 +707,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — **Rev. 63 (`0.1.62-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.62-rev63` (asi `158ae1dd…`), `beta/v2/` e `beta/` (asi `683b16dc…`); não testada no jogo.
 - 2026-12-22 — Claude — Troca de skin em interior: o jogador volta para a sala em que estava (paredes invisíveis e sem saída) — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — **Rev. 62 (`0.1.61-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.61-rev62` (asi `33632f2f…`), `beta/v2/` e `beta/` (asi `6e9ef705…`); não testada no jogo.
 - 2026-12-22 — Claude — Correções do teste da rev. 61: volante da cópia, cópia atrasada segue o rastro do parceiro, detecção de preso pelo chão percorrido — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
