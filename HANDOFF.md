@@ -16,6 +16,17 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — teste A DOIS da rev. 63 lido (22:41:25–22:45:21, Steam; o amigo foi o host, o usuário entrou como convidado): sem crash registrado; volante resolvido; a pé piorou; NADA corrigido ainda**
+- **Confirmado — volante:** `steer` 0,00 em linha reta e acompanha as teclas nas curvas, nos dois PCs; freio preso em 18 de 7478 quadros com o carro andando; diferença de posição até 2,2 m (a ~30 m/s), 0 teleportes; ladeira em média 4° de diferença, pico 26° às 22:44:02–06.
+- **Defeito 1 — a cópia não corre na velocidade máxima (o principal):** com SPRINT segurado o jogador real vai a 7,0–7,4 m/s e a cópia fica em 3,4–5,5 m/s, nos dois PCs, também na rev. 61 (pico isolado de 6,8). Em linha reta (22:44:42–43 e 22:44:50–51 no host) a distância cresce ~3 m por segundo, até 8,7 m. Isso explica o atraso das escadas e o "too far" de 22:41:31; seguir o rastro não resolve se ela é mais lenta. **Hipótese, não provada:** o jogo trata o pad da cópia como controle de console, em que segurar o botão é correr e só TOCAR repetidamente é disparar; o teclado do jogador real dispara segurando. Conferir no executável e, se for isso, pulsar o SPRINT quando o parceiro passar de ~5,5 m/s.
+- **Defeito 2 — briga:** a cópia briga, mas em `MELEE` (dela ou do parceiro) o seguidor não corrige a posição (`busy` em `path_follower.hpp`) e a cópia anda a ~1,7 m/s: ficou de 2 a 10 m longe das 22:44:52 às 22:45:21, batendo no lugar errado. Corrigir quando a distância passar de ~2 m.
+- **Defeito 3 — depois do acidente:** às 22:44:22 o convidado foi arremessado do carro a 11 m/s; a cópia caiu ao lado do carro e só foi ao lugar 4 s depois (16,7 m). Às 22:44:31–36, no outro PC, a cópia do motorista ficou ~5 s em `getting up` enquanto ele já corria (17 m). A espera "não interromper quem levanta" é longa demais com essa distância.
+- **Repetido:** a cópia do motorista saiu do banco quando o carona entrou (1 vez em cada PC), recolocada em ~0,1 s; vida da cópia sempre 200; `IS_VEH_WINDOW_INTACT` falhou no PC do convidado.
+- **Menor:** no PC do host, `Steam: a Steam call faulted` 13 s depois do fim da sessão (talvez ao fechar o jogo). Tomar um carro que o host ocupava foi recusado (22:42:53), como previsto.
+- **NÃO testado:** troca de skin no apartamento (nenhuma troca de skin nos dois logs), ou seja, a correção da rev. 63 continua sem prova; Isaac Roth.
+- **Próximo:** corrigir 1, 2 e 3 se o usuário pedir.
+
+### Passo anterior — rev. 63 publicada (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — rev. 63 (`0.1.62-phase3-beta`) PUBLICADA, NÃO testada no jogo**
 - A pedido do usuário. Traz a correção da troca de skin em interiores (passo abaixo) e tudo da rev. 62. Protocolo 5, launcher 2.1 sem mudança.
 - **Publicado e verificado (assinatura + SHA pelas três URLs públicas):** GitHub `v0.1.62-rev63` (latest; asi `158ae1dd…`, sem IP), Proxmox `beta/v2/` (mesmo asi) e `beta/` (asi `683b16dc…`, com relay).
@@ -682,7 +693,7 @@
 
 ## Pendências conhecidas
 - **Trocar de skin em interior (até a rev. 62):** paredes somem e a porta não funciona; corrigido na rev. 63, falta testar no jogo.
-- **Volante da cópia sempre à esquerda (rev. 59–61):** corrigido na rev. 62, falta testar no jogo.
+- **A cópia corre a ~5 m/s quando o parceiro dispara a 7,4 m/s (até a rev. 63):** causa provável no jeito de apertar SPRINT; ver "Último passo".
 - **O jogo para em Alt+Tab:** a sessão continua, mas quem saiu fica parado e a cópia do carro volta ao lugar em ~5 s.
 - **Etapa B, riscos a observar no teste a dois:** tarefas de mira/cobertura num jogador real (só foram usadas em pedestres); jogador real dirigindo o carro réplica com os próprios comandos; dano dobrado de soco num pedestre do host quando a mensagem chega antes do golpe; salvar o jogo com jogadores extras criados (o launcher copia os saves antes de abrir o jogo).
 - **CT103 em DHCP (resolvido no roteador em 2026-12-21; feeds e relay funcionam pela URL pública):** mudou de endereço e o encaminhamento de portas do roteador ficou apontando para o antigo; feed e relay fora do ar. O endereço antigo já foi pego por outro aparelho, então **não** fixe o CT103 nele: aponte os encaminhamentos para o endereço novo e reserve-o no roteador (ver "Último passo").
@@ -707,6 +718,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — Teste a dois da rev. 63 lido: volante confirmado no jogo; a cópia não dispara na velocidade máxima, não corrige a posição em briga e demora após acidentes; troca de skin em interior não foi testada — só leitura de logs, nenhum código mudado.
 - 2026-12-22 — Claude — **Rev. 63 (`0.1.62-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.62-rev63` (asi `158ae1dd…`), `beta/v2/` e `beta/` (asi `683b16dc…`); não testada no jogo.
 - 2026-12-22 — Claude — Troca de skin em interior: o jogador volta para a sala em que estava (paredes invisíveis e sem saída) — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — **Rev. 62 (`0.1.61-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.61-rev62` (asi `33632f2f…`), `beta/v2/` e `beta/` (asi `6e9ef705…`); não testada no jogo.
