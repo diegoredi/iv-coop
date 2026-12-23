@@ -3251,6 +3251,14 @@ void TestSkinVoices() {
     CHECK(VoiceForSkin("IG_ARMANDO", Episode::TBoGT).voice == "ARMANDO_1");
     CHECK(VoiceForSkin("IG_LUIS", Episode::TBoGT).voice == "LUIS_NORMAL_1");
     CHECK(VoiceForSkin("M_Y_COP", Episode::TLAD).voice == "M_Y_COP_WHITE");
+    // Gangs and Isaac Roth: in every episode, never with the generic voice.
+    for (const auto ep : {Episode::IV, Episode::TLAD, Episode::TBoGT}) {
+        ivcoop::game::EpisodeGuard guard;
+        guard.SetActiveEpisode(ep);
+        for (const auto skin : {"IG_ISAAC", "M_Y_HASID_01", "M_O_HASID_01", "M_Y_GIRI_LO_01", "M_Y_GALB_LO_04", "M_M_GRU2_HI_02"}) {
+            CHECK(guard.IsSkinAllowed(skin) && VoiceForSkin(skin, ep).voice != ivcoop::game::kGenericMaleVoice);
+        }
+    }
     // A voice another episode recorded is not used: a generic voice of the same sex instead.
     CHECK(VoiceForSkin("IG_LUIS", Episode::IV).voice == ivcoop::game::kGenericMaleVoice);
     CHECK(VoiceForSkin("IG_JOHNNYBIKER", Episode::TBoGT).voice == ivcoop::game::kGenericMaleVoice);

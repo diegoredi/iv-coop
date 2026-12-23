@@ -16,6 +16,15 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — 34 skins novas no F4. NÃO publicado, NÃO testado no jogo (entra na rev. 61)**
+- O usuário perguntou pela "Jewish Mob". O jogo não tem um grupo de modelos com esse nome (`peds.ide`): entraram `IG_ISAAC` (Isaac Roth, o chefe) e os pedestres `M_Y_HASID_01` e `M_O_HASID_01`.
+- Também as máfias irlandesa (3) e albanesa (4) e os outros modelos das gangues que só tinham um. Nos três episódios: IV 71, TLAD 89, TBoGT 89 skins.
+- Modelos conferidos no `peds.ide` do jogo base e vozes no `speech.dat`. Isaac e `M_M_GJAM_HI_03` usam voz emprestada (`skin_voices.hpp`).
+- Quem estiver em revisão anterior vê a cópia padrão no lugar das skins novas. O menu continua de uma em uma (PageUp/PageDown).
+- **Verificado:** build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
+- **Próximo:** publicar a rev. 61 se o usuário pedir. O teste a dois da rev. 60 (abaixo) continua pendente.
+
+### Passo anterior — rev. 60 publicada (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — rev. 60 (`0.1.59-phase3-beta`) PUBLICADA, NÃO testada no jogo**
 - A pedido do usuário. Reúne as correções do 1º teste a dois e as do carro (dois passos abaixo). Protocolo 5, launcher 2.1 sem mudança.
 - **Publicado e verificado (assinatura + SHA pelas três URLs públicas):** GitHub `v0.1.59-rev60` (latest; asi `623c53c5…`, sem IP), Proxmox `beta/v2/` (mesmo asi) e `beta/` (asi `a81d903d…`, com relay).
@@ -644,6 +653,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — 34 skins novas no F4 (Isaac Roth, dois pedestres, máfias irlandesa e albanesa, mais modelos das outras gangues), com nome e voz — build sem avisos, CTest 3×, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — **Rev. 60 (`0.1.59-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.59-rev60` (asi `623c53c5…`), `beta/v2/` e `beta/` (asi `a81d903d…`); não testada no jogo.
 - 2026-12-22 — Claude — Carro do parceiro: inclina nas ladeiras e recebe acelerador, freio e direção do motorista todo quadro; log de inclinação e pedais — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — Correções do teste a dois: câmera de andar do próprio jogo, tiro na cobertura visível, cópia volta ao banco, quedas só quando o parceiro cai, log de direção — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
