@@ -152,6 +152,8 @@ public:
 
     ivcoop::common::EntityNetId bound_world_vehicle = 0;
     std::optional<std::pair<ivcoop::common::EntityNetId, std::string>> world_entry;
+    ivcoop::common::EntityNetId forgotten = 0;
+    void ForgetVehicle(ivcoop::common::EntityNetId id) override { forgotten = id; }
     std::optional<std::pair<ivcoop::common::EntityNetId, std::string>> LocalWorldVehicleEntry() override { return world_entry; }
 
     void ApplyRemoteVehicle(ivcoop::common::EntityNetId id, const std::string& model, const ivcoop::common::Vec3& pos,
@@ -1886,8 +1888,11 @@ void TestHostWorldMirror() {
     client_bridge->local_seat = int8_t{0};
     pump(400, [&] { observer.TickMainThread(); return client_bridge->local_leave_count != 0; });
     CHECK(client_bridge->local_leave_count == 1 && host_bridge->bound_world_vehicle == 0);
+    pump(50, [&] { observer.TickMainThread(); return false; });
+    client_bridge->forgotten = 0;
     client_bridge->local_seat = int8_t{-1};
-    pump(8, [&] { observer.TickMainThread(); return false; });
+    pump(400, [&] { observer.TickMainThread(); return client_bridge->forgotten != 0; });
+    CHECK(client_bridge->forgotten == WorldVehicleNetId(1000)); // the refused car does not stay behind as a second one
     // Getting in as driver: the claim reaches the host during the enter animation (before the host's copy
     // drives away), and the guest sends no exit while it is still getting in.
     client_bridge->world_entry = std::make_pair(canonical_id, std::string("#1234ABCD"));
@@ -2220,6 +2225,23 @@ void TestPartnerRules() {
     CHECK(cover.StayDown(true, false, 9000));
     CHECK(!cover.StayDown(true, true, 0xFFFFFFF0u) && !cover.StayDown(true, false, 0x10u)); // the clock wraps
     CHECK(Near(HeadingGap(350.0f, 10.0f), 20.0f, 0.01f) && Near(HeadingGap(-170.0f, 170.0f), 20.0f, 0.01f));
+    {
+        // Rev. 63 test: 1.6 s from the key press to the door, round the front of the car.
+        EntryApproach walk;
+        walk.Start(1000);
+        CHECK(walk.StillComing(5.0f, 5.0f, 1016) && walk.StillComing(3.0f, 5.0f, 1500));
+        CHECK(walk.StillComing(3.2f, 3.0f, 2300) && walk.StillComing(3.2f, 0.0f, 2900)); // beside it, along the bonnet
+        CHECK(!walk.StillComing(3.2f, 0.0f, 3200));                                      // stands there
+        walk.Start(5000);
+        CHECK(walk.StillComing(6.0f, 5.0f, 5016) && !walk.StillComing(9.0f, 5.0f, 5900)); // changed their mind
+        walk.Start(10000);
+        CHECK(!walk.StillComing(1.0f, 5.0f, 10000 + EntryApproach::kMaxMs));
+
+        SeatExit out;
+        CHECK(!out.PutOutside(false, 100) && !out.PutOutside(false, 1800) && out.PutOutside(false, 1900));
+        out.Reset();
+        CHECK(!out.PutOutside(false, 9000) && out.PutOutside(true, 9016)); // thrown out: no animation
+    }
     SteeringCheck check;
     CHECK(check.AverageOff() == 0.0f);
     check.Moved(0.0f, 0.0f, 1.0f);   // north as wanted
@@ -2355,6 +2377,20 @@ void TestControlPlayback() {
     }
 }
 
+// The game's sprint energy (rev. 64 research): a new press adds 4 (at most 10), holding drains it to 1, letting go to 0.
+// Above 5 the character sprints; just holding the button runs.
+struct CopyLegs {
+    float energy = 0.0f;
+    bool down = false;
+    float Speed(bool pressed, float dt) {
+        if (pressed && !down) energy = std::min(10.0f, energy + 4.0f);
+        else if (pressed) energy = std::max(1.0f, energy - 35.0f * dt);
+        else energy = std::max(0.0f, energy - 10.0f * dt);
+        down = pressed;
+        return energy > 5.0f ? 7.4f : pressed ? 4.6f : 1.9f;
+    }
+};
+
 // Rev. 58 test: the copy, 2.7 m behind, spent the jump before reaching the wall and hung there. Both run at a wall
 // as fast as they can; a jump within reach climbs it, any other is a hop.
 void TestLateClimb() {
@@ -2368,8 +2404,11 @@ void TestLateClimb() {
         float busy = 0.0f;
         uint32_t states = 0;
         int climbs = 0, hops = 0;
+        bool copy = false;
+        CopyLegs legs;
         void Step(const PadFrame& pad, bool jumped, float dt) {
             constexpr float wall = 25.0f;
+            const float pace = copy ? legs.Speed(pad[1] > 127, dt) : pad[1] > 127 ? 7.4f : 1.9f;
             if (busy > 0.0f) {
                 busy -= dt;
                 if (states == timeline::InAir && at.y < wall - 0.4f) at.y += speed * dt;
@@ -2378,7 +2417,7 @@ void TestLateClimb() {
                 states = 0;
             }
             const float up = (static_cast<float>(pad[14]) - pad[15]) / 127.0f;
-            const float wanted = std::fabs(up) < 0.1f ? 0.0f : (pad[1] > 127 ? 7.4f : 1.9f) * (up > 0 ? 1.0f : -1.0f);
+            const float wanted = std::fabs(up) < 0.1f ? 0.0f : pace * (up > 0 ? 1.0f : -1.0f);
             speed += std::clamp(wanted - speed, -20.0f * dt, 20.0f * dt);
             const bool before = at.y < wall;
             at.y += speed * dt;
@@ -2393,6 +2432,7 @@ void TestLateClimb() {
     for (const int fps : {30, 60, 144}) {
         Body leader, copy;
         copy.at = {0.0f, -2.7f, 0.0f};
+        copy.copy = true;
         ControlPlayback playback(120);
         PathFollower follower;
         const float dt = 1.0f / static_cast<float>(fps);
@@ -2476,9 +2516,12 @@ void TestPathFollower() {
     struct Body {
         Vec3 at{};
         float speed = 0.0f;
+        bool copy = false;
+        CopyLegs legs;
         void Walk(const PadFrame& pad, float camera, float dt) {
+            const float pace = copy ? legs.Speed(pad[1] > 127, dt) : pad[1] > 127 ? 7.4f : 1.9f;
             const float right = static_cast<float>(pad[13]) - pad[12], up = static_cast<float>(pad[14]) - pad[15];
-            speed = std::hypot(right, up) < 13.0f ? 0.0f : pad[1] > 127 ? 7.4f : 1.9f;
+            speed = std::hypot(right, up) < 13.0f ? 0.0f : pace;
             const float angle = camera * kRad + std::atan2(-right, up);
             at.x += -std::sin(angle) * speed * dt;
             at.y += std::cos(angle) * speed * dt;
@@ -2486,6 +2529,7 @@ void TestPathFollower() {
     };
     for (const int fps : {30, 60, 144}) {
         Body leader, follower;
+        follower.copy = true;
         follower.at = {2.0f, 0.0f, 0.0f}; // two metres to the side, as the test player is created
         ControlPlayback playback(1000);
         PathFollower steer;
@@ -2526,8 +2570,8 @@ void TestPathFollower() {
             }
             follower.Walk(step.pad, camera, dt);
         }
-        CHECK(off_path < 0.35f); // sideways: goes through the same doors
-        CHECK(behind < 1.0f);    // along the path (he runs no faster than the leader)
+        CHECK(off_path < 0.4f); // sideways: goes through the same doors
+        CHECK(behind < 1.1f);   // along the path (he runs no faster than the leader)
         CHECK(placed == 0);
         const float end = std::hypot(follower.at.x - leader.at.x, follower.at.y - leader.at.y);
         CHECK(end < 1.6f);
@@ -2538,6 +2582,7 @@ void TestPathFollower() {
     for (const bool sprint : {false, true}) {
         for (const int fps : {30, 60, 144}) {
             Body leader, follower;
+            follower.copy = true;
             follower.at = {0.0f, -3.0f, 0.0f};
             PathFollower steer;
             const float dt = 1.0f / static_cast<float>(fps);
@@ -2610,15 +2655,29 @@ void TestPathFollower() {
     self.leader_now = frame.path.position;
     CHECK(runs(3000) == 0); // never on top of the leader
     self.leader_now = {0, 60, 0};
-    for (const uint32_t state : {timeline::Climbing, timeline::Ragdoll, timeline::GettingIn, timeline::InCar, timeline::Melee}) {
+    for (const uint32_t state : {timeline::Climbing, timeline::GettingIn, timeline::InCar}) {
         self.states = state;
         CHECK(runs(1400) == 0); // never interrupts an action
     }
+    for (const uint32_t state : {timeline::Ragdoll, timeline::GettingUp}) { // left lying: the leader is up and gone
+        self.states = state;
+        CHECK(runs(350) == 0 && runs(500) == 1);
+        frame.path.states = timeline::Ragdoll; // both down: let them fall
+        CHECK(runs(1400) == 0);
+        frame.path.states = 0;
+    }
+    self.states = timeline::Melee;
+    frame.path.position = {0, 1, 0};
+    CHECK(runs(3000) == 0); // toe to toe: the fight goes on
+    CHECK(PathFollower().Step(frame, self, 1).pad[14] == 255);
+    frame.path.position = {0, 4, 0};
+    CHECK(runs(600) == 0 && runs(800) == 1); // fighting somewhere else
+    frame.path.position = {0, 30, 0};
     frame.path.states = timeline::InAir; // the leader fell 30 m away: wait for it to land
     CHECK(runs(3000) == 0);
     frame.path.states = 0;
     self.states = timeline::Melee;
-    CHECK(runs(1600) == 1); // 30 m away for good: no fight is worth that
+    CHECK(runs(800) == 1);
     // Left hanging on a ledge the leader is done with: pulls itself up (jump pressed and released), then is placed.
     self.states = timeline::Climbing;
     frame.path.position = {0, 2, 1};

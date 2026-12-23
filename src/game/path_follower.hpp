@@ -84,8 +84,10 @@ public:
             vx = -std::sin(angle) * speed;
             vy = std::cos(angle) * speed;
         }
-        const bool busy = ((leader.states | self.states) & (kBusy | Melee | Cover)) != 0;
-        bool correcting = false;
+        // A fight is left alone only while they are close together (rev. 63 test: 2-10 m apart for half a minute).
+        const bool fighting = ((leader.states | self.states) & Melee) != 0;
+        const bool busy = ((leader.states | self.states) & (kBusy | Cover)) != 0 || (fighting && out.gap < kFightSpace);
+        bool correcting = false, slow_down = false;
         if (!busy) {
             const bool standing = push <= 0.1f;
             // Do not walk into the leader standing at the end of the path.
@@ -109,12 +111,25 @@ public:
                 vx += ex * pull;
                 vy += ey * pull;
                 if (out.gap > 0.5f && ((leader.states | self.states) & (Ducking | Swimming)) == 0) {
-                    if (!standing && ahead > 1.0f) out.pad[kSprint] = 0;
+                    slow_down = !standing && ahead > 1.0f;
+                    if (slow_down) out.pad[kSprint] = 0;
                     else if (std::hypot(vx, vy) > 3.2f) out.pad[kSprint] = 255;
                 }
             }
         }
         const float wanted = std::hypot(vx, vy);
+        // Holding SPRINT only runs; the game sprints on the energy each new press adds (the sprint energy function, see
+        // the research notes). The leader's own taps do not survive the trip, so the copy taps for itself.
+        if (!busy && !slow_down && ((leader.states | self.states) & (Ducking | Swimming)) == 0 &&
+            (correcting ? wanted : std::min(wanted, leader.speed)) > kRunSpeed) {
+            sprint_down_ = !sprint_down_;
+            out.pad[kSprint] = sprint_down_ ? 255 : 0;
+            tapped_ms_ = std::max<uint32_t>(1, now_ms);
+        } else if (tapped_ms_ != 0) {
+            // Holding it burns what is left three times faster than letting go: stops sprinting with the leader.
+            if (now_ms - tapped_ms_ < 180) out.pad[kSprint] = 255;
+            else tapped_ms_ = 0;
+        }
         if (wanted < 0.3f) {
             SetStick(out.pad, 0.0f, 0.0f);
         } else {
@@ -141,8 +156,16 @@ public:
             trail_.clear();
             return Free(out);
         }
+        // The leader is up again and gone while this one still lies there or gets up (rev. 63 test: 4-5 s, 17 m).
+        const bool left_lying = (self.states & (Ragdoll | GettingUp)) != 0 && (leader.states & kBusy) == 0 && out.gap > kLeftLying;
+        if (landing_free && Lasted(left_lying, lying_since_ms_, now_ms, 400)) {
+            out.place = Place::Far;
+            lying_since_ms_ = 0;
+            trail_.clear();
+            return Free(out);
+        }
         if (busy || !landing_free) return Free(out);
-        if (Lasted(far_away, far_since_ms_, now_ms, 700)) out.place = Place::Far;
+        if (Lasted(far_away || (fighting && out.gap > kFightFar), far_since_ms_, now_ms, 700)) out.place = Place::Far;
         else if (Lasted(stuck, stuck_since_ms_, now_ms, 1000)) out.place = Place::Stuck;
         if (out.place != Place::No) {
             far_since_ms_ = stuck_since_ms_ = 0;
@@ -157,6 +180,10 @@ private:
     static constexpr float kMaxPull = 3.0f;
     static constexpr float kPersonalSpace = 1.0f;
     static constexpr float kFar = 6.0f;
+    static constexpr float kFightSpace = 1.2f;
+    static constexpr float kFightFar = 3.0f;
+    static constexpr float kLeftLying = 2.5f;
+    static constexpr float kRunSpeed = 5.8f; // faster than this is a sprint
     static constexpr float kFarHeight = 2.5f;
     static constexpr float kLost = 12.0f;
     static constexpr size_t kMaxTrail = 200; // ~30 m
@@ -248,6 +275,9 @@ private:
     uint32_t stuck_since_ms_ = 0;
     uint32_t lost_since_ms_ = 0;
     uint32_t hanging_since_ms_ = 0;
+    uint32_t lying_since_ms_ = 0;
+    uint32_t tapped_ms_ = 0;
+    bool sprint_down_ = false;
     std::deque<common::Vec3> trail_;
     common::Vec3 stuck_at_{};
     bool closing_ = false; // walking up to a leader who stopped

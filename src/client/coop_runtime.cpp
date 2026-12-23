@@ -907,6 +907,9 @@ void CoopRuntime::SyncLocalVehicle(uint64_t now_ms) {
     }
     if (rejected_vehicle_seat_) {
         if (has_vehicle && rejected_vehicle_seat_ == std::make_pair(snapshot.vehicle_net_id, seat)) return;
+        // Out of the refused car: unless somebody has it, it goes back to the host's traffic (or it would stay here
+        // for good, next to the host's own).
+        if (!vehicle_sync_.FindVehicle(rejected_vehicle_seat_->first)) bridge_->ForgetVehicle(rejected_vehicle_seat_->first);
         rejected_vehicle_seat_.reset();
     }
     const auto previous = vehicle_sync_.FindPlayerSeat(snapshot.driver_id);

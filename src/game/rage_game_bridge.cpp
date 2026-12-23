@@ -460,6 +460,15 @@ bool RageGameBridge::Refresh() {
     if (!local_car_ && Invoke<bool>(native::IS_CHAR_GETTING_IN_TO_A_CAR, local_ped_).value_or(false)) {
         ReserveLocalVehicleEntry(true);
     }
+    if (!local_car_ && last_vehicle_entry_ms_ && local_entry_as_driver_ && CarExists(local_entry_car_)) {
+        Vec3 me, car, speed;
+        if (Invoke<void>(native::GET_CHAR_COORDINATES, local_ped_, &me.x, &me.y, &me.z) &&
+            Invoke<void>(native::GET_CAR_COORDINATES, local_entry_car_, &car.x, &car.y, &car.z) &&
+            Invoke<void>(native::GET_CHAR_VELOCITY, local_ped_, &speed.x, &speed.y, &speed.z) &&
+            entry_approach_.StillComing(HorizontalDistance(me, car), std::hypot(speed.x, speed.y), game_time_ms_)) {
+            last_vehicle_entry_ms_ = game_time_ms_;
+        }
+    }
     local_entering_car_ = !local_car_ && last_vehicle_entry_ms_ && game_time_ms_ - *last_vehicle_entry_ms_ < kVehicleEntryGraceMs;
     if (!local_entering_car_) {
         local_entry_car_ = 0;
@@ -490,7 +499,10 @@ bool RageGameBridge::ReserveLocalVehicleEntry(bool entering) {
                Invoke<void>(native::GET_VEHICLE_PLAYER_WOULD_ENTER, player_index_, &target) && CarExists(target)) {
         local_entry_car_ = target;
     }
-    if (!entering) local_entry_as_driver_ = true; // the enter key: the driver's door
+    if (!entering) {
+        local_entry_as_driver_ = true; // the enter key: the driver's door
+        entry_approach_.Start(game_time_ms_);
+    }
     last_vehicle_entry_ms_ = game_time_ms_;
     local_entering_car_ = true;
     return local_entry_car_ && std::ranges::none_of(vehicles_, [this](const auto& entry) {
@@ -632,10 +644,20 @@ void RageGameBridge::UpdateRemotePed(common::PlayerId id, const Vec3& pos, const
     if ((flags & PlayerAnimFlag::Ragdoll) == 0) LockRagdoll(ped, true);
     if (const int32_t car = CurrentCar(ped.handle)) {
         FreezePartner(ped, false);
+        if (!remote_seats_[id].vehicle && (flags & PlayerAnimFlag::InVehicle) == 0) { // the partner is out already
+            if (ped.slot) SteerPartner(id, PartnerRole::Idle);
+            if (ped.seat_exit.PutOutside((flags & PlayerAnimFlag::Ragdoll) != 0, game_time_ms_)) {
+                Invoke<void>(native::WARP_CHAR_FROM_CAR_TO_COORD, ped.handle, pos.x, pos.y, pos.z);
+                Invoke<void>(native::SET_CHAR_COORDINATES_NO_OFFSET, ped.handle, pos.x, pos.y, pos.z);
+                ped.seat_exit.Reset();
+            }
+            return;
+        }
         if (ped.slot) SteerPartner(id, GetSeat(car, ped.handle) == 0 ? PartnerRole::Driver : PartnerRole::Idle);
         UpdateRemoteDriveBy(ped, heading, pitch, flags);
         return;
     }
+    ped.seat_exit.Reset();
     if (!ped.slot && WantsRealPlayer(id) && !remote_seats_[id].vehicle && FreePlayerSlot()) {
         DespawnRemotePed(id); // their controls arrive now: spawned again as a real player
         return;
@@ -703,15 +725,19 @@ void RageGameBridge::UpdateRemotePed(common::PlayerId id, const Vec3& pos, const
     const bool falling = (flags & PlayerAnimFlag::Ragdoll) != 0;
     const float snap_height = jumping || falling ? 5.0f : swimming ? 3.0f : 2.0f; // airborne/bobbing peds differ in Z
     bool snapped = false;
-    if (!by_controls && (horizontal > snap_distance || vertical > snap_height)) {
+    if ((!by_controls || falling) && (horizontal > snap_distance || vertical > snap_height)) {
         snapped = Invoke<void>(native::SET_CHAR_COORDINATES_NO_OFFSET, ped.handle, pos.x, pos.y, pos.z);
+        if (snapped && falling) ped.ragdoll = false; // falls again from there, at the partner's speed
     }
 
     // Ragdoll (Euphoria): fall when the player falls, get up when they do; physics moves the body.
     const bool ragdoll = (flags & PlayerAnimFlag::Ragdoll) != 0 && !in_vehicle;
     if (ragdoll) {
         if (!ped.ragdoll) LockRagdoll(ped, false);
-        if (!ped.ragdoll) Invoke<bool>(native::SWITCH_PED_TO_RAGDOLL, ped.handle, int32_t{1000}, int32_t{3000}, false, false, false, false);
+        if (!ped.ragdoll) {
+            Invoke<void>(native::SET_CHAR_VELOCITY, ped.handle, speed.x, speed.y, speed.z);
+            Invoke<bool>(native::SWITCH_PED_TO_RAGDOLL, ped.handle, int32_t{1000}, int32_t{3000}, false, false, false, false);
+        }
         ped.ragdoll = true;
         ped.moving = false;
         ped.aiming = false;
@@ -1198,6 +1224,10 @@ bool RageGameBridge::SteerPartner(common::PlayerId id, PartnerRole role) {
     ped.last_wanted = step.wanted_speed > 1.0f && step.place == PathFollower::Place::No;
     ped.last_wanted_deg = step.wanted_deg;
     if (step.place != PathFollower::Place::No) {
+        if (self.states & (timeline::Ragdoll | timeline::GettingUp)) { // up at once: the partner is
+            Invoke<void>(native::SWITCH_PED_TO_ANIMATED, ped.handle, true);
+            Invoke<void>(native::CLEAR_CHAR_TASKS_IMMEDIATELY, ped.handle);
+        }
         PlaceOnPath(ped.handle, frame.path);
         ++ped.placed;
         char text[200]{};
@@ -1244,8 +1274,10 @@ void RageGameBridge::TakePlayersOutOf(int32_t car) {
     const auto take_out = [&](int32_t ped) {
         if (PedExists(ped) && CurrentCar(ped) == car) Invoke<void>(native::WARP_CHAR_FROM_CAR_TO_COORD, ped, at.x, at.y, at.z + 1.0f);
     };
-    for (const auto& ped : remote_peds_) {
-        if (ped.slot) take_out(ped.handle);
+    for (auto& ped : remote_peds_) {
+        if (!ped.slot || !PedExists(ped.handle) || CurrentCar(ped.handle) != car) continue;
+        take_out(ped.handle);
+        ped.start_on_path = true; // beside the car, not on its roof
     }
     for (const auto& player : leaving_players_) take_out(player.handle);
     take_out(test_player_.handle);
@@ -2006,6 +2038,10 @@ void RageGameBridge::SetPedVehicleSeat(common::PlayerId id, common::EntityNetId 
         const auto car = vehicles_.find(vehicle);
         if (car != vehicles_.end() && PedExists(ped)) {
             if (CurrentCar(ped) == car->second.handle) {
+                if (remote_peds_[id].driveby) { // ending it later would cancel getting out
+                    Invoke<void>(native::CLEAR_CHAR_TASKS, ped);
+                    remote_peds_[id].driveby = false;
+                }
                 // Normal exits play the get-out animation; ejections are immediate.
                 if (action == VehicleOccupancyAction::ForceEject) {
                     Invoke<void>(native::TASK_LEAVE_CAR_IMMEDIATELY, ped, car->second.handle);
@@ -2027,8 +2063,10 @@ void RageGameBridge::ReleaseVehicle(common::EntityNetId id, bool return_to_traff
     const auto it = vehicles_.find(id);
     if (it == vehicles_.end()) return;
     auto& car = it->second;
-    if (car.replica || !return_to_traffic) TakePlayersOutOf(car.handle);
     const auto world_id = common::WorldVehicleId(id);
+    // A car that goes back to traffic stays: whoever is getting out finishes that by themselves.
+    const bool stays = world_id && return_to_traffic && (car.host_world_vehicle || local_ped_);
+    if (!stays) TakePlayersOutOf(car.handle);
     if (world_id && CarExists(car.handle)) {
         if (car.host_world_vehicle) {
             // Host: the traffic car goes back to the game (and to the world mirror).
@@ -2377,7 +2415,8 @@ void RageGameBridge::DiscoverWorldEntities(const std::vector<Vec3>& focus) {
             ranked.emplace_back(score, car);
         }
         rebuild(world_cars_, ranked, kMaxWorldCars, [this](int32_t handle, uint16_t id) {
-            return CarExists(handle) && vehicles_.contains(common::WorldVehicleNetId(id)); // handed to a guest
+            // Handed to a guest, or the host is getting into it: a new id would be a second car for the guests.
+            return CarExists(handle) && (vehicles_.contains(common::WorldVehicleNetId(id)) || handle == CurrentCar(local_ped_));
         });
     }
 
@@ -2475,7 +2514,9 @@ std::vector<WorldEntityState> RageGameBridge::CollectWorldEntities(const std::ve
             ++it;
             continue;
         }
-        if (!CarExists(car) || IsPlayerOwnedCar(car) ||
+        // The host's own car keeps its id and is sent until it is announced as theirs. Dropped while they were still
+        // sitting down, it came back under a new id: a second car on top of the guest's (rev. 63 test).
+        if (!CarExists(car) || (IsPlayerOwnedCar(car) && car != CurrentCar(local_ped_)) ||
             !Invoke<void>(native::GET_CAR_COORDINATES, car, &s.position.x, &s.position.y, &s.position.z) ||
             !near_any_player(s.position)) {
             it = world_cars_.erase(it);
@@ -2532,6 +2573,7 @@ bool RageGameBridge::IsLocalEnteringCar(int32_t car) const {
 void RageGameBridge::DeleteMirrorEntity(MirrorEntity& entity) {
     if (entity.kind == WorldEntityKind::Vehicle) {
         if (CarExists(entity.handle)) {
+            TakePlayersOutOf(entity.handle);
             Invoke<void>(native::DELETE_CAR, &entity.handle);
         }
     } else if (PedExists(entity.handle)) {

@@ -155,3 +155,12 @@ the handlers above were found.
 - Other statuses write brakes themselves (3, 4: up to full brake and handbrake; 5: autopilot).
 - So the mod writes the fields each script tick, before the vehicle update. If the input function does run, it
   overwrites them from the same pad.
+
+### Sprinting (rev. 63 test: copies ran at 3.4-5.5 m/s next to a partner sprinting at 7.0-7.4)
+
+- `0xA2A180` (`__thiscall(ped, group, tap)`, reads `GetPad(ped)`) turns SPRINT into energy at `[ped+0x228]+0x70+0x3B8`:
+  a new press (now > 127, last frame <= 127) adds 4, at most 10; holding drains 35/s down to 1; released drains 10/s to 0.
+  Constants per group at `0x103C7C8` (stride 32). Above 5 the ped sprints (up to x1.3); holding alone gives 1 = run.
+- With `tap` = 0 holding fills the energy at once; on foot (`0xA743E0`) that depends on the pad's `+0x328A/+0x328E`.
+- So `path_follower.hpp` presses SPRINT every other frame when the partner goes faster than a run, and holds it
+  briefly afterwards to burn the rest.

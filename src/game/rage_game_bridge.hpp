@@ -136,6 +136,7 @@ private:
         bool start_on_path = true;    // just created or let go: first put exactly where the partner is, room included
         uint32_t wrong_room_since_ms = 0;
         CoverHold cover;
+        SeatExit seat_exit;
         bool ragdoll_locked = false;  // falls only when the partner does, not when a car's copy touches it here
         common::EntityNetId seated_in = 0; // has sat in the partner's seat of this car
         uint32_t reseated = 0;        // times it left that seat although the partner did not
@@ -219,6 +220,7 @@ private:
     bool local_entering_car_ = false;
     bool local_entry_as_driver_ = false; // entry started with the enter key (driver's door), not as passenger
     std::optional<uint32_t> last_vehicle_entry_ms_;
+    EntryApproach entry_approach_;
     common::EntityNetId next_vehicle_id_ = 0;
     std::array<RemotePed, common::kMaxPlayers> remote_peds_{};
     std::array<RemoteSeat, common::kMaxPlayers> remote_seats_{};

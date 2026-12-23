@@ -16,6 +16,20 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — correções do teste da rev. 63 (carro duplicado, corrida, briga, pós-acidente, sair do carro). NÃO publicado, NÃO testado no jogo (entra na rev. 64)**
+- **Relato do usuário:** ao assumir o volante, o carro duplicou e ele foi jogado para longe.
+- **Carro duplicado (causa lida nos dois logs e no código):** (1) o pedido do carro pelo convidado vencia em 0,85 s, antes de ele chegar à porta, e o host retomava o carro; (2) o host começou a entrar no mesmo carro e, enquanto sentava, `CollectWorldEntities` descartava o número dele; ao sentar, o carro foi anunciado com número novo (`car 1` em vez de `2147483649`); (3) o convidado criou um segundo carro em cima do seu e a física o empurrou ~3 m (22:42:56). **Nenhum salto grande de posição aparece nos dois logs:** se o usuário foi parar muito mais longe, foi outro evento.
+- **Correção:** o pedido vale enquanto o jogador caminha até a porta (`EntryApproach`); o host mantém o número do carro em que está entrando; o carro recusado volta para o trânsito em vez de sobrar como segunda cópia. Se os dois quiserem o volante, fica com quem pediu primeiro.
+- **Corrida (causa provada no executável, `0xA2A180`):** segurar SPRINT só corre; disparar exige toques repetidos. A cópia segurava o botão; agora toca quando o parceiro passa de 5,8 m/s. Constantes no RESEARCH dos player peds.
+- **Briga:** a posição é corrigida quando a distância passa de 1,2 m, e a cópia é recolocada acima de 3 m por 0,7 s.
+- **Pós-acidente:** a cópia caída ou levantando, com o parceiro já de pé e a mais de 2,5 m, é recolocada em 0,4 s; quem é arremessado longe cai no lugar certo, com a velocidade do parceiro.
+- **Sair do carro (achado agora):** a cópia ficava 2–4 s sentada depois que o parceiro saía. Causa provável: o fim do drive-by apagava a tarefa de sair. Corrigido, com limite de 1,8 s (`SeatExit`), e ela não aparece mais no teto do carro.
+- **Vida da cópia em 200:** não é defeito. Sem fogo amigo ela é invencível, e a vida mostrada ao jogador é a real.
+- **Não mexido:** cópia do motorista que sai do banco quando o carona entra (volta em ~0,1 s, causa desconhecida); `IS_VEH_WINDOW_INTACT`; obstáculo em que o parceiro fica pendurado.
+- **Verificado:** build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0. O teste do seguidor agora imita a energia de corrida do jogo; com ela, a 30 quadros/s a folga aceita subiu para 0,4 m de lado e 1,1 m atrás (medido 0,36 e 1,02).
+- **Próximo:** publicar a rev. 64 se o usuário pedir. Teste a dois: os dois disputando o volante do mesmo carro, trocar motorista e carona, correr em linha reta, briga, batida que arremessa, sair do carro logo após atirar; e o que falta da rev. 63 (skin no apartamento, Isaac Roth).
+
+### Passo anterior — teste a dois da rev. 63 lido (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — teste A DOIS da rev. 63 lido (22:41:25–22:45:21, Steam; o amigo foi o host, o usuário entrou como convidado): sem crash registrado; volante resolvido; a pé piorou; NADA corrigido ainda**
 - **Confirmado — volante:** `steer` 0,00 em linha reta e acompanha as teclas nas curvas, nos dois PCs; freio preso em 18 de 7478 quadros com o carro andando; diferença de posição até 2,2 m (a ~30 m/s), 0 teleportes; ladeira em média 4° de diferença, pico 26° às 22:44:02–06.
 - **Defeito 1 — a cópia não corre na velocidade máxima (o principal):** com SPRINT segurado o jogador real vai a 7,0–7,4 m/s e a cópia fica em 3,4–5,5 m/s, nos dois PCs, também na rev. 61 (pico isolado de 6,8). Em linha reta (22:44:42–43 e 22:44:50–51 no host) a distância cresce ~3 m por segundo, até 8,7 m. Isso explica o atraso das escadas e o "too far" de 22:41:31; seguir o rastro não resolve se ela é mais lenta. **Hipótese, não provada:** o jogo trata o pad da cópia como controle de console, em que segurar o botão é correr e só TOCAR repetidamente é disparar; o teclado do jogador real dispara segurando. Conferir no executável e, se for isso, pulsar o SPRINT quando o parceiro passar de ~5,5 m/s.
@@ -693,7 +707,8 @@
 
 ## Pendências conhecidas
 - **Trocar de skin em interior (até a rev. 62):** paredes somem e a porta não funciona; corrigido na rev. 63, falta testar no jogo.
-- **A cópia corre a ~5 m/s quando o parceiro dispara a 7,4 m/s (até a rev. 63):** causa provável no jeito de apertar SPRINT; ver "Último passo".
+- **A cópia corre a ~5 m/s quando o parceiro dispara a 7,4 m/s (até a rev. 63):** corrigido no código (o jogo dispara com toques repetidos, não segurando); falta testar no jogo.
+- **Carro duplicado quando os dois disputam o volante (até a rev. 63):** corrigido no código; falta testar no jogo, a dois.
 - **O jogo para em Alt+Tab:** a sessão continua, mas quem saiu fica parado e a cópia do carro volta ao lugar em ~5 s.
 - **Etapa B, riscos a observar no teste a dois:** tarefas de mira/cobertura num jogador real (só foram usadas em pedestres); jogador real dirigindo o carro réplica com os próprios comandos; dano dobrado de soco num pedestre do host quando a mensagem chega antes do golpe; salvar o jogo com jogadores extras criados (o launcher copia os saves antes de abrir o jogo).
 - **CT103 em DHCP (resolvido no roteador em 2026-12-21; feeds e relay funcionam pela URL pública):** mudou de endereço e o encaminhamento de portas do roteador ficou apontando para o antigo; feed e relay fora do ar. O endereço antigo já foi pego por outro aparelho, então **não** fixe o CT103 nele: aponte os encaminhamentos para o endereço novo e reserve-o no roteador (ver "Último passo").
@@ -718,6 +733,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — Correções do teste da rev. 63: carro duplicado ao assumir o volante, cópia dispara na velocidade certa, posição em briga e depois de acidentes, saída do carro — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — Teste a dois da rev. 63 lido: volante confirmado no jogo; a cópia não dispara na velocidade máxima, não corrige a posição em briga e demora após acidentes; troca de skin em interior não foi testada — só leitura de logs, nenhum código mudado.
 - 2026-12-22 — Claude — **Rev. 63 (`0.1.62-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.62-rev63` (asi `158ae1dd…`), `beta/v2/` e `beta/` (asi `683b16dc…`); não testada no jogo.
 - 2026-12-22 — Claude — Troca de skin em interior: o jogador volta para a sala em que estava (paredes invisíveis e sem saída) — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.

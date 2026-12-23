@@ -67,6 +67,54 @@ private:
     uint32_t since_ms_ = 0;
 };
 
+// The local player pressed the enter key and walks round the car to its door. The game reports "getting in" only at the
+// door, so until then: still coming while they get closer or move beside the car (rev. 63 test: the claim lapsed after
+// 0.85 s on the way, and the other player took the car meanwhile).
+class EntryApproach {
+public:
+    static constexpr uint32_t kPatienceMs = 850;
+    static constexpr uint32_t kMaxMs = 6000;
+    static constexpr float kBeside = 4.5f;
+
+    void Start(uint32_t now_ms) {
+        started_ms_ = progress_ms_ = now_ms;
+        nearest_ = 1e9f;
+    }
+    bool StillComing(float distance, float speed, uint32_t now_ms) {
+        if (distance < nearest_ - 0.1f) {
+            nearest_ = distance;
+            progress_ms_ = now_ms;
+        } else if (distance < kBeside && speed > 0.8f) {
+            progress_ms_ = now_ms;
+        }
+        return now_ms - started_ms_ < kMaxMs && now_ms - progress_ms_ < kPatienceMs;
+    }
+
+private:
+    uint32_t started_ms_ = 0, progress_ms_ = 0;
+    float nearest_ = 1e9f;
+};
+
+// The partner got out of the car; their character plays the get-out animation, but a task given to it in between can
+// cancel that (rev. 63 test: it stayed in the seat for 3 s). Thrown out, or still seated after a while: put it outside.
+class SeatExit {
+public:
+    static constexpr uint32_t kAnimationMs = 1800;
+
+    bool PutOutside(bool thrown, uint32_t now_ms) {
+        if (!leaving_) {
+            leaving_ = true;
+            since_ms_ = now_ms;
+        }
+        return thrown || now_ms - since_ms_ >= kAnimationMs;
+    }
+    void Reset() { leaving_ = false; }
+
+private:
+    bool leaving_ = false;
+    uint32_t since_ms_ = 0;
+};
+
 // Degrees between two headings, 0..180.
 inline float HeadingGap(float a, float b) { return std::fabs(std::remainder(a - b, 360.0f)); }
 
