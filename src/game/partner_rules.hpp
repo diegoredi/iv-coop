@@ -32,6 +32,41 @@ private:
     uint32_t last_fired_ms_ = 0;
 };
 
+// A skin change gives the local player a new body, which the game puts outdoors wherever it stands: the walls of the
+// building are not drawn and its doors do not work (rev. 61 test). Remembers the room and says when to put the player
+// back in it: at once, and again for a moment if the game undoes it.
+class RoomKeeper {
+public:
+    static constexpr uint32_t kWatchMs = 2000;
+    static constexpr float kSameSpot = 1.5f; // further away the player may really have gone out
+
+    void Remember(uint32_t room_key, int32_t interior, float x, float y, float z, uint32_t now_ms) {
+        *this = {};
+        if (room_key == 0) return;
+        room_key_ = room_key;
+        interior_ = interior;
+        x_ = x, y_ = y, z_ = z;
+        since_ms_ = now_ms;
+    }
+    bool Watching() const noexcept { return room_key_ != 0; }
+    // The room to put the player in now, 0 = leave them. `interior_here`: the building at their position.
+    uint32_t Step(uint32_t room_key, int32_t interior_here, float x, float y, float z, uint32_t now_ms) {
+        if (!Watching()) return 0;
+        const bool same_spot = std::hypot(x - x_, y - y_, z - z_) < kSameSpot;
+        if (now_ms - since_ms_ > kWatchMs || !same_spot || interior_here != interior_) {
+            room_key_ = 0;
+            return 0;
+        }
+        return room_key == 0 ? room_key_ : 0;
+    }
+
+private:
+    uint32_t room_key_ = 0;
+    int32_t interior_ = 0;
+    float x_ = 0.0f, y_ = 0.0f, z_ = 0.0f;
+    uint32_t since_ms_ = 0;
+};
+
 // Degrees between two headings, 0..180.
 inline float HeadingGap(float a, float b) { return std::fabs(std::remainder(a - b, 360.0f)); }
 

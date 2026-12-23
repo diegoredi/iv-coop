@@ -16,6 +16,14 @@
 ---
 
 ## Último passo
+**2026-12-22 — Claude (Claude Code) — trocar de skin dentro do prédio. NÃO publicado, NÃO testado no jogo (entra na rev. 63)**
+- **Relato do usuário:** ao trocar a skin no apartamento, as paredes somem e ele não consegue sair.
+- **Causa (confirmada na timeline da rev. 61):** `CHANGE_PLAYER_MODEL` cria um corpo novo e o jogo o registra na rua: às 22:12:59 (host) e 22:13:09 (convidado) o `place:` passou de `indoors (room 0x…)` para `outside (room 0x00000000)` na mesma posição, e assim ficou até o fim do log. O parceiro recebe a mesma sala errada (`taken out of a room they left`).
+- **Correção:** a sala é guardada antes da troca e devolvida no mesmo tick; por 2 s, se o jogo desfizer e o jogador continuar no mesmo lugar (1,5 m), é devolvida de novo (`RoomKeeper` em `partner_rules.hpp`, `KeepLocalRoom`). Log: `Skin changed indoors: the player is back in their room.`
+- **Verificado:** build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0.
+- **Próximo:** publicar a rev. 63 se o usuário pedir; testar trocando a skin no apartamento e saindo pela porta (dá para testar sozinho). O roteiro a dois da rev. 62 (abaixo) continua pendente.
+
+### Passo anterior — rev. 62 publicada (Claude, 2026-12-22)
 **2026-12-22 — Claude (Claude Code) — rev. 62 (`0.1.61-phase3-beta`) PUBLICADA, NÃO testada no jogo**
 - A pedido do usuário. Traz as correções do teste da rev. 61 (passo abaixo). Protocolo 5, launcher 2.1 sem mudança.
 - **Publicado e verificado (assinatura + SHA pelas três URLs públicas):** GitHub `v0.1.61-rev62` (latest; asi `33632f2f…`, sem IP), Proxmox `beta/v2/` (mesmo asi) e `beta/` (asi `6e9ef705…`, com relay).
@@ -666,6 +674,7 @@
 6. Seguir o roadmap do `MASTER_PROMPT.md` e do `docs/FEATURE_PARITY_MATRIX.md`.
 
 ## Pendências conhecidas
+- **Trocar de skin em interior (até a rev. 62):** paredes somem e a porta não funciona; corrigido no código, falta publicar e testar.
 - **Volante da cópia sempre à esquerda (rev. 59–61):** corrigido na rev. 62, falta testar no jogo.
 - **O jogo para em Alt+Tab:** a sessão continua, mas quem saiu fica parado e a cópia do carro volta ao lugar em ~5 s.
 - **Etapa B, riscos a observar no teste a dois:** tarefas de mira/cobertura num jogador real (só foram usadas em pedestres); jogador real dirigindo o carro réplica com os próprios comandos; dano dobrado de soco num pedestre do host quando a mensagem chega antes do golpe; salvar o jogo com jogadores extras criados (o launcher copia os saves antes de abrir o jogo).
@@ -691,6 +700,7 @@
 ---
 
 ## Histórico (mais recente primeiro)
+- 2026-12-22 — Claude — Troca de skin em interior: o jogador volta para a sala em que estava (paredes invisíveis e sem saída) — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — **Rev. 62 (`0.1.61-phase3-beta`) publicada** e verificada (assinatura + SHA pelas URLs públicas): GitHub `v0.1.61-rev62` (asi `33632f2f…`), `beta/v2/` e `beta/` (asi `6e9ef705…`); não testada no jogo.
 - 2026-12-22 — Claude — Correções do teste da rev. 61: volante da cópia, cópia atrasada segue o rastro do parceiro, detecção de preso pelo chão percorrido — build sem avisos, CTest 3×, exe real, 42 pytest, FSD 0; não testado no jogo — não publicado.
 - 2026-12-22 — Claude — Teste a dois da rev. 61 lido: carro na posição e inclinação certas, sem quedas; achada a causa do volante sempre à esquerda (eixo 92 enviado como botão); restam atraso a pé em escada, escalada atrasada e congelamentos no host — só leitura de logs e do executável, nenhum código mudado.

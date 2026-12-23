@@ -452,6 +452,7 @@ bool RageGameBridge::Refresh() {
     if (!local_ped_ || active == common::Episode::Unknown) return false;
     local_car_ = CurrentCar(local_ped_);
     TickLocalSkin();
+    KeepLocalRoom();
     ProtectLocalPassenger();
     TickTestPlayer(game_time_ms_);
     TickPartnerPlayers(game_time_ms_);
@@ -3539,6 +3540,7 @@ void RageGameBridge::RestartGameClock(uint32_t now) {
     common::logging::LogInfo("Game timer restarted (" + std::to_string(game_time_ms_) + " -> " + std::to_string(now) +
                              " ms: another episode or a save was loaded); timed waits reset.");
     next_skin_try_ms_ = 0;
+    skin_room_ = {};
     next_police_ms_ = 0;
     next_ammo_check_ms_ = 0;
     next_mission_vehicle_check_ms_ = 0;
@@ -3608,6 +3610,15 @@ void RageGameBridge::TickLocalSkin() {
     Invoke<void>(native::GET_CHAR_HEALTH, local_ped_, &health);
     Invoke<void>(native::GET_CHAR_ARMOUR, local_ped_, &armour);
 
+    uint32_t room = 0;
+    int32_t interior = 0;
+    Vec3 at;
+    Invoke<void>(native::GET_KEY_FOR_CHAR_IN_ROOM, local_ped_, &room);
+    if (Invoke<void>(native::GET_CHAR_COORDINATES, local_ped_, &at.x, &at.y, &at.z)) {
+        Invoke<void>(native::GET_INTERIOR_AT_COORDS, at.x, at.y, at.z, &interior);
+        skin_room_.Remember(room, interior, at.x, at.y, at.z, game_time_ms_);
+    }
+
     if (!Invoke<void>(native::CHANGE_PLAYER_MODEL, player_index_, hash)) return SetSkinWait("menu.skin_wait_failed");
     Invoke<void>(native::MARK_MODEL_AS_NO_LONGER_NEEDED, hash);
     int32_t ped = 0;
@@ -3630,6 +3641,22 @@ void RageGameBridge::TickLocalSkin() {
     SetSkinWait("");
     common::logging::LogInfo("Skin worn: " + worn_skin_ + " (" + std::to_string(weapons.size()) + " weapon(s) kept).");
     ApplySkinVoice(worn_skin_);
+}
+
+void RageGameBridge::KeepLocalRoom() {
+    if (!skin_room_.Watching() || !local_ped_) return;
+    uint32_t room = 0;
+    int32_t interior = 0;
+    Vec3 at;
+    if (!Invoke<void>(native::GET_CHAR_COORDINATES, local_ped_, &at.x, &at.y, &at.z)) return;
+    Invoke<void>(native::GET_KEY_FOR_CHAR_IN_ROOM, local_ped_, &room);
+    Invoke<void>(native::GET_INTERIOR_AT_COORDS, at.x, at.y, at.z, &interior);
+    const uint32_t back = skin_room_.Step(room, interior, at.x, at.y, at.z, game_time_ms_);
+    if (!back) return;
+    EnterRoom(local_ped_, back);
+    Invoke<void>(native::GET_KEY_FOR_CHAR_IN_ROOM, local_ped_, &room);
+    common::logging::LogInfo(room == back ? "Skin changed indoors: the player is back in their room."
+                                          : "Skin changed indoors: the game did not take the player back into their room; trying again.");
 }
 
 // The model change keeps the player's voice: the skin's own voice (skin_voices.hpp), and a woman's pain cries.

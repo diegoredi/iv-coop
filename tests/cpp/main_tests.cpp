@@ -2194,6 +2194,21 @@ void TestPartnerRules() {
         in = InputsFromPad(pad, 0.0f); // stopped: reverse
         CHECK(Near(in.gas, -1.0f) && in.brake == 0.0f);
     }
+    {
+        RoomKeeper room;
+        room.Remember(0, 0, 0, 0, 0, 1000); // changed skin in the street
+        CHECK(!room.Watching() && room.Step(0, 5, 0, 0, 0, 1000) == 0);
+        room.Remember(0xB63B9A73u, 78083, 608, 1409, 17, 1000);
+        CHECK(room.Step(0, 78083, 608, 1409, 17, 1000) == 0xB63B9A73u);
+        CHECK(room.Step(0xB63B9A73u, 78083, 608, 1409, 17, 1016) == 0);
+        CHECK(room.Step(0, 78083, 608, 1409, 17, 1100) == 0xB63B9A73u); // the game undid it
+        CHECK(room.Step(0xE58A7910u, 78083, 608, 1408, 17, 1200) == 0); // walked into the next room
+        CHECK(room.Step(0, 78083, 608, 1405, 17, 1300) == 0 && !room.Watching()); // gone out
+        room.Remember(0xB63B9A73u, 78083, 608, 1409, 17, 1000);
+        CHECK(room.Step(0, 0, 608, 1409, 17, 1100) == 0 && !room.Watching()); // no building here any more
+        room.Remember(0xB63B9A73u, 78083, 608, 1409, 17, 1000);
+        CHECK(room.Step(0, 78083, 608, 1409, 17, 1001 + RoomKeeper::kWatchMs) == 0 && !room.Watching());
+    }
     CoverHold cover;
     CHECK(!cover.StayDown(false, true, 1000)); // not in cover
     CHECK(cover.StayDown(true, false, 1100));
