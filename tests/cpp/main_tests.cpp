@@ -2165,6 +2165,11 @@ void TestPadStream() {
     const auto driver = PartnerPad(back, PartnerRole::Driver);
     CHECK(driver[Index("VEH_ACCELERATE")] == 200 && driver[Index("VEH_HANDBRAKE")] == 255);
     CHECK(driver[Index("JUMP")] == 0 && driver[Index("MOVE_UP")] == 128 && driver[Index("ATTACK")] == 0);
+    // The steering axis that takes over from the wheel keys unless it rests at 128, also when an older version sends it.
+    CHECK(driver[Index("MOVE_KEY_STUNTJUMP")] == 128 && foot[Index("MOVE_KEY_STUNTJUMP")] == 128);
+    PackControls(rest, packed);
+    CHECK(packed.buttons == 0);
+    CHECK(PartnerPad(UnpackControls(0xFFFFFFFFu, packed.axes), PartnerRole::Driver)[Index("MOVE_KEY_STUNTJUMP")] == 128);
 }
 
 void TestControlsInSession();
@@ -2514,6 +2519,41 @@ void TestPathFollower() {
         CHECK(follower.speed == 0.0f); // settles instead of pacing around
     }
 
+    // Three metres behind at a corner with a wall on its inside (it stops whoever touches it): goes round it.
+    for (const bool sprint : {false, true}) {
+        for (const int fps : {30, 60, 144}) {
+            Body leader, follower;
+            follower.at = {0.0f, -3.0f, 0.0f};
+            PathFollower steer;
+            const float dt = 1.0f / static_cast<float>(fps);
+            int placed = 0, caught = 0;
+            for (int i = 0; i < fps * 12; ++i) {
+                const bool turned = leader.at.y > 10.0f, arrived = leader.at.x < -8.0f;
+                ControlFrame step;
+                step.pad = arrived ? keys(0, 0, false) : turned ? keys(-1, 0, sprint) : keys(0, 1, sprint);
+                leader.Walk(step.pad, 0.0f, dt);
+                step.path.position = leader.at;
+                step.path.speed = leader.speed;
+                step.path.has_camera = true;
+                PathFollower::Self self;
+                self.position = follower.at;
+                self.speed = follower.speed;
+                self.has_camera = true;
+                self.leader_now = {1e6f, 1e6f, 0.0f};
+                const auto out = steer.Step(step, self, static_cast<uint32_t>(1 + i * 1000 / fps));
+                if (out.place != PathFollower::Place::No) ++placed;
+                const Vec3 before = follower.at;
+                follower.Walk(out.pad, 0.0f, dt);
+                if (follower.at.x < -0.4f && follower.at.y < 9.4f) {
+                    follower.at = before;
+                    ++caught;
+                }
+            }
+            CHECK(placed == 0 && caught == 0);
+            CHECK(std::hypot(follower.at.x - leader.at.x, follower.at.y - leader.at.y) < 0.9f);
+        }
+    }
+
     ControlFrame frame;
     frame.pad = keys(0, 1, true);
     frame.pad[2] = 255; // jump
@@ -2532,8 +2572,23 @@ void TestPathFollower() {
     CHECK(PathFollower().Step(frame, self, 1).pad[2] == 255); // other buttons are untouched
     CHECK(runs(900) == 0);
     CHECK(runs(1100) == 1); // stuck behind a wall for a second
+    {
+        PathFollower steer; // shaking against the wall is no progress, walking is
+        int shaking = 0, walking = 0;
+        for (uint32_t now = 1; now < 1100; now += 16) {
+            self.speed = now % 3 == 0 ? 1.3f : 0.2f;
+            self.position.x = now % 3 == 0 ? 0.05f : 0.0f;
+            shaking += steer.Step(frame, self, now).place != PathFollower::Place::No;
+        }
+        PathFollower other;
+        for (uint32_t now = 1; now < 3000; now += 16) {
+            self.position.x = std::sin(static_cast<float>(now) * 0.002f);
+            walking += other.Step(frame, self, now).place != PathFollower::Place::No;
+        }
+        self.position.x = 0.0f;
+        CHECK(shaking == 1 && walking == 0);
+    }
     self.speed = 5.0f;
-    CHECK(runs(3000) == 0); // moving: no need
     frame.path.position = {0, 30, 0};
     CHECK(runs(600) == 0);
     CHECK(runs(800) == 1); // far away

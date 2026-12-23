@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <numbers>
 
 // Keeps a player character on the path of the player it copies. Repeating the buttons alone drifts (another
@@ -59,6 +60,7 @@ public:
         const float ex = leader.position.x - self.position.x;
         const float ey = leader.position.y - self.position.y;
         out.gap = std::hypot(ex, ey);
+        FollowTrail(leader, self, out.gap);
 
         if ((self.states & InCar) != 0) return Free(out);
         if (((leader.states | self.states) & kVehicle) != 0) {
@@ -94,7 +96,14 @@ public:
                 closing_ = standing;
                 correcting = out.gap > 0.15f;
             }
-            if (correcting) {
+            if (float behind = 0.0f; correcting && TrailTarget(self, vx, vy, behind)) {
+                // Well behind: round the corners the leader went round, not straight at them (rev. 61 test: it cut
+                // the turn of a staircase and got caught on its side).
+                const float speed = std::max(leader.speed, push) + std::min(kMaxPull, behind * kPullPerSecond);
+                vx *= speed;
+                vy *= speed;
+                if (speed > 3.2f && ((leader.states | self.states) & (Ducking | Swimming)) == 0) out.pad[kSprint] = 255;
+            } else if (correcting) {
                 const float pull = std::min(kMaxPull, out.gap * kPullPerSecond) / out.gap;
                 const float ahead = -(ex * vx + ey * vy) / std::max(0.01f, std::hypot(vx, vy));
                 vx += ex * pull;
@@ -118,18 +127,27 @@ public:
 
         const bool landing_free = Flat(leader.position, self.leader_now) > kPersonalSpace;
         const bool far_away = out.gap > kFar || std::fabs(leader.position.z - self.position.z) > kFarHeight;
-        const bool stuck = out.gap > 1.0f && wanted > 1.0f && self.speed < 0.5f;
+        // By the ground it covers: pushing against a wall makes the speed flicker.
+        if (Flat(self.position, stuck_at_) > 0.4f) {
+            stuck_at_ = self.position;
+            stuck_since_ms_ = 0;
+        }
+        const bool stuck = out.gap > 1.0f && wanted > 1.0f;
         // Lost for good (it was moved, or the copy went another way in a fight): no action is worth keeping.
         const bool lost = out.gap > kLost && (leader.states & (InAir | Ragdoll)) == 0;
         if (landing_free && Lasted(lost, lost_since_ms_, now_ms, 1500)) {
             out.place = Place::Far;
             lost_since_ms_ = 0;
+            trail_.clear();
             return Free(out);
         }
         if (busy || !landing_free) return Free(out);
         if (Lasted(far_away, far_since_ms_, now_ms, 700)) out.place = Place::Far;
         else if (Lasted(stuck, stuck_since_ms_, now_ms, 1000)) out.place = Place::Stuck;
-        if (out.place != Place::No) far_since_ms_ = stuck_since_ms_ = 0;
+        if (out.place != Place::No) {
+            far_since_ms_ = stuck_since_ms_ = 0;
+            trail_.clear();
+        }
         return out;
     }
 
@@ -141,6 +159,7 @@ private:
     static constexpr float kFar = 6.0f;
     static constexpr float kFarHeight = 2.5f;
     static constexpr float kLost = 12.0f;
+    static constexpr size_t kMaxTrail = 200; // ~30 m
 
     static float Radians(float degrees) { return degrees * std::numbers::pi_v<float> / 180.0f; }
     static float Flat(const common::Vec3& a, const common::Vec3& b) { return std::hypot(a.x - b.x, a.y - b.y); }
@@ -152,6 +171,41 @@ private:
         pad[kRight] = half(right);
         pad[kUp] = half(up);
         pad[kDown] = half(-up);
+    }
+    static float Apart(const common::Vec3& a, const common::Vec3& b) { return std::hypot(a.x - b.x, a.y - b.y, a.z - b.z); }
+
+    // Where the leader walked, from the spot nearest to the character on. The search only goes a few metres forward, so
+    // a path that crosses itself is not cut short.
+    void FollowTrail(const PathSample& leader, const Self& self, float gap) {
+        if ((leader.states & timeline::InCar) != 0 || gap < 0.5f ||
+            (!trail_.empty() && Apart(trail_.back(), leader.position) > 5.0f)) trail_.clear(); // caught up, or moved away
+        if (trail_.empty() || Apart(trail_.back(), leader.position) > 0.15f) trail_.push_back(leader.position);
+        if (trail_.size() > kMaxTrail) trail_.pop_front();
+        size_t nearest = 0;
+        float walked = 0.0f;
+        for (size_t i = 1; i < trail_.size() && walked < 3.0f; ++i) {
+            walked += Apart(trail_[i - 1], trail_[i]);
+            if (Apart(trail_[i], self.position) <= Apart(trail_[nearest], self.position)) nearest = i;
+        }
+        trail_.erase(trail_.begin(), trail_.begin() + static_cast<std::ptrdiff_t>(nearest));
+    }
+    // The direction to the trail a little ahead of the character; false when it is close behind the leader.
+    bool TrailTarget(const Self& self, float& x, float& y, float& behind) const {
+        if (Apart(trail_.front(), self.position) > 3.0f) return false;
+        const float ahead = std::clamp(self.speed * 0.25f, 0.7f, 1.5f);
+        const common::Vec3* target = nullptr;
+        behind = 0.0f;
+        for (size_t i = 1; i < trail_.size(); ++i) {
+            behind += Apart(trail_[i - 1], trail_[i]);
+            if (!target && behind >= ahead) target = &trail_[i];
+        }
+        if (!target) return false;
+        const float dx = target->x - self.position.x, dy = target->y - self.position.y;
+        const float length = std::hypot(dx, dy);
+        if (length < 0.1f) return false;
+        x = dx / length;
+        y = dy / length;
+        return true;
     }
     static bool Lasted(bool condition, uint32_t& since, uint32_t now, uint32_t ms) {
         if (!condition) since = 0;
@@ -173,6 +227,7 @@ private:
         const bool below = leader.position.z < self.position.z - 1.5f;
         if (hung >= (below ? 1000u : 2500u) && Flat(leader.position, self.leader_now) > kPersonalSpace) {
             out.place = Place::Stuck;
+            trail_.clear();
             hanging_since_ms_ = 0;
             return true;
         }
@@ -193,6 +248,8 @@ private:
     uint32_t stuck_since_ms_ = 0;
     uint32_t lost_since_ms_ = 0;
     uint32_t hanging_since_ms_ = 0;
+    std::deque<common::Vec3> trail_;
+    common::Vec3 stuck_at_{};
     bool closing_ = false; // walking up to a leader who stopped
 };
 

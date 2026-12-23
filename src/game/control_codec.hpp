@@ -43,11 +43,14 @@ consteval uint32_t Bit(std::string_view name) {
     }
     throw "not a sent button";
 }
+// Not a button for the game but a steering axis that rests at 128, and anything else takes over from the wheel keys:
+// sent as a button it kept every partner's car on full left lock (rev. 61 test). Its bit stays, unused.
+inline constexpr size_t kSteerAxis = Index("MOVE_KEY_STUNTJUMP");
 inline constexpr uint32_t kJump = Bit("JUMP");
 inline constexpr uint32_t kAttacks = Bit("ATTACK") | Bit("ATTACK2") | Bit("AIM") | Bit("FREE_AIM") | Bit("MOUSE_LMB") |
     Bit("MOUSE_RMB") | Bit("MELEE_ATTACK1") | Bit("MELEE_ATTACK2") | Bit("MELEE_ATTACK3") | Bit("MELEE_ATTACK4") |
     Bit("MELEE_KICK") | Bit("MELEE_BLOCK");
-inline constexpr uint32_t kDriving = Bit("VEH_HANDBRAKE") | Bit("VEH_HANDBRAKE_ALT") | Bit("MOVE_KEY_STUNTJUMP") |
+inline constexpr uint32_t kDriving = Bit("VEH_HANDBRAKE") | Bit("VEH_HANDBRAKE_ALT") |
     Bit("VEH_FLY_THROTTLE_UP") | Bit("VEH_FLY_THROTTLE_DOWN") | Bit("VEH_FLY_YAW_LEFT") | Bit("VEH_FLY_YAW_RIGHT") |
     Bit("VEH_FLY_PITCH_UP") | Bit("VEH_FLY_PITCH_DOWN") | Bit("VEH_FLY_ROLL_LEFT") | Bit("VEH_FLY_ROLL_RIGHT");
 
@@ -67,7 +70,7 @@ inline PadFrame NeutralPad() {
 inline void PackControls(const PadFrame& pad, common::protocol::PlayerControlFrame& out) {
     out.buttons = 0;
     for (size_t i = 0; i < control_codec::kButtons.size(); ++i) {
-        if (pad[control_codec::kButtons[i]] > 127) out.buttons |= 1u << i;
+        if (control_codec::kButtons[i] != control_codec::kSteerAxis && pad[control_codec::kButtons[i]] > 127) out.buttons |= 1u << i;
     }
     for (size_t i = 0; i < out.axes.size(); ++i) out.axes[i] = pad[control_codec::kAxes[i]];
 }
@@ -75,7 +78,7 @@ inline void PackControls(const PadFrame& pad, common::protocol::PlayerControlFra
 inline PadFrame UnpackControls(uint32_t buttons, const std::array<uint8_t, common::protocol::kControlAxes>& axes) {
     PadFrame pad = NeutralPad();
     for (size_t i = 0; i < control_codec::kButtons.size(); ++i) {
-        pad[control_codec::kButtons[i]] = (buttons >> i) & 1u ? 255 : 0;
+        if (control_codec::kButtons[i] != control_codec::kSteerAxis) pad[control_codec::kButtons[i]] = (buttons >> i) & 1u ? 255 : 0;
     }
     for (size_t i = 0; i < axes.size(); ++i) pad[control_codec::kAxes[i]] = axes[i];
     return pad;
